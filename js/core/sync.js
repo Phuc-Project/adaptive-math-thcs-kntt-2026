@@ -30,6 +30,7 @@
 
   const state = {
     uid: null,
+    session: 0,
     pending: new Set(),
     timer: null,
     lastError: null,
@@ -141,33 +142,35 @@
   function pull(uid) {
     if (!fb.isReady()) return Promise.resolve({ ok: false, error: fb.initError() });
     if (!STORE_OK) return Promise.resolve({ ok: false, error: state.lastError });
-    // Two callers (boot + a retry) must share one download, not race each other.
+    if (state.uid !== uid) {
+      stop();
+      state.uid = uid;
+    }
     if (state.pullPromise) return state.pullPromise;
-    state.pullPromise = doPull(uid).finally(function () {
-      state.pullPromise = null;
+    const session = state.session;
+    state.pullPromise = doPull(uid, session).finally(function () {
+      if (state.session === session) state.pullPromise = null;
     });
     return state.pullPromise;
   }
 
-  async function doPull(uid) {
+  async function doPull(uid, session) {
     const previousOwner = localOwner();
     if (previousOwner && previousOwner !== uid) {
       AM.store.clearAll(true);
     }
     setLocalOwner(uid);
-    if (state.uid !== uid) state.reconciled = false;
-    state.uid = uid;
-
-    const localTs = AM.store.getTimestamps();
     let adopted = 0;
     let queued = 0;
 
     try {
       const snaps = await withTimeout(
-        Promise.all(KEYS.map((key) => dataDoc(uid, key).get())),
+        Promise.all(KEYS.map((key) => dataDoc(uid, key).get({ source: 'server' }))),
         PULL_TIMEOUT_MS,
         'Tải dữ liệu học tập',
       );
+      if (state.session !== session) return { ok: false, error: 'Tài khoản đã thay đổi.' };
+      const localTs = AM.store.getTimestamps();
 
       for (let i = 0; i < KEYS.length; i++) {
         const key = KEYS[i];
@@ -194,8 +197,10 @@
             console.warn('[sync] Dữ liệu "' + key + '" trên máy chủ bị hỏng, bỏ qua.');
             continue;
           }
-          AM.store.applyRemote(key, value, remoteTs);
-          adopted++;
+          if (AM.store.applyRemote(key, value, remoteTs)) {
+            state.pending.delete(key);
+            adopted++;
+          }
         } else if (mine > remoteTs && AM.store.getRaw(key) !== null) {
           state.pending.add(key);
           queued++;
@@ -208,6 +213,7 @@
       state.lastError = null;
       return { ok: true, adopted: adopted, queued: queued };
     } catch (err) {
+      if (state.session !== session) return { ok: false, error: 'Tài khoản đã thay đổi.' };
       state.lastError = fb.describeError(err);
       console.error('[sync] Không tải được dữ liệu:', state.lastError);
       return { ok: false, error: state.lastError };
@@ -240,10 +246,12 @@
       state.timer = null;
     }
     if (!state.uid || !fb.isReady()) return { ok: true };
+    const session = state.session;
 
     // Never push before this device knows what the cloud holds (see `reconciled`).
     if (!state.reconciled && state.pending.size > 0) {
       const pulled = await pull(state.uid);
+      if (state.session !== session) return { ok: false, error: 'Tài khoản đã thay đổi.' };
       if (!pulled.ok || !state.reconciled) {
         state.lastError =
           pulled.error || 'Chưa tải được dữ liệu từ máy chủ nên chưa thể đồng bộ.';
@@ -253,17 +261,18 @@
 
     while (state.pending.size > 0) {
       if (!state.flushPromise) {
-        state.flushPromise = flushOnce().finally(function () {
-          state.flushPromise = null;
+        state.flushPromise = flushOnce(session).finally(function () {
+          if (state.session === session) state.flushPromise = null;
         });
       }
       const result = await state.flushPromise;
+      if (state.session !== session) return { ok: false, error: 'Tài khoản đã thay đổi.' };
       if (!result.ok) return result;
     }
     return { ok: true };
   }
 
-  async function flushOnce() {
+  async function flushOnce(session) {
     const uid = state.uid;
     const keys = Array.from(state.pending);
     state.pending.clear();
@@ -284,12 +293,15 @@
       );
       // The account may have signed out while the writes were in flight; its
       // summary must then not be rebuilt from an emptied local store.
-      if (state.uid === uid) await pushSummary();
+      if (state.session !== session) return { ok: false, error: 'Tài khoản đã thay đổi.' };
+      await pushSummary();
+      if (state.session !== session) return { ok: false, error: 'Tài khoản đã thay đổi.' };
       state.lastError = null;
       return { ok: true };
     } catch (err) {
       // Put them back so the next change retries instead of losing the write.
-      if (state.uid === uid) for (const key of keys) state.pending.add(key);
+      if (state.session !== session) return { ok: false, error: 'Tài khoản đã thay đổi.' };
+      for (const key of keys) state.pending.add(key);
       state.lastError = fb.describeError(err);
       console.error('[sync] Không lưu được lên máy chủ:', state.lastError);
       return { ok: false, error: state.lastError };
@@ -339,19 +351,18 @@
   // Wiring
   // -------------------------------------------------------------------------
 
-  /** Start listening for local changes. Called once, after sign-in. */
-  function start(uid) {
-    state.uid = uid;
-  }
-
   function stop() {
     if (state.timer !== null) {
       window.clearTimeout(state.timer);
       state.timer = null;
     }
     state.uid = null;
+    state.session++;
     state.reconciled = false;
     state.pending.clear();
+    state.pullPromise = null;
+    state.flushPromise = null;
+    state.lastError = null;
   }
 
   if (STORE_OK) {
@@ -371,7 +382,6 @@
     pull: pull,
     flush: flush,
     pushSummary: pushSummary,
-    start: start,
     stop: stop,
     forgetLocalOwner: forgetLocalOwner,
     withTimeout: withTimeout,

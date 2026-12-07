@@ -60,6 +60,7 @@ function createDb(opts) {
   const isAdmin = (uid) => !!uid && docs.has('users/' + uid) && role(uid) === 'admin';
   const isTeacher = (uid) => !!uid && docs.has('users/' + uid) && role(uid) === 'teacher';
   const ownsClass = (uid, code) => !!uid && docs.has('classes/' + code) && docs.get('classes/' + code).teacherId === uid;
+  const classIsActive = (code) => docs.has('classes/' + code) && !docs.get('classes/' + code).deleting;
   const USER_KEYS = ['classCode', 'className', 'grade', 'goal', 'dailyMinutes', 'hasDiagnostic', 'xp', 'level', 'currentStreak',
     'longestStreak', 'masteredTopics', 'totalQuestions', 'totalSessions', 'unresolvedErrors', 'lastActiveAt', 'lastLoginAt'];
 
@@ -70,8 +71,14 @@ function createDb(opts) {
       if (op === 'get') return uid === id || isAdmin(uid);
       if (op === 'list') return isAdmin(uid);
       if (op === 'create') return uid === id && ['student', 'teacher'].includes(after.role) && typeof after.email === 'string';
-      if (op === 'update')
-        return isAdmin(uid) || (uid === id && after.role === before.role && affectedKeys(before, after).every((k) => USER_KEYS.includes(k)));
+      if (op === 'update') {
+        const oldCode = before.classCode || null;
+        const newCode = after.classCode || null;
+        const validClassChange = oldCode === newCode
+          || ((!oldCode || !docs.has(`classes/${oldCode}/members/${id}`))
+            && (!newCode || docs.has(`classes/${newCode}/members/${id}`)));
+        return isAdmin(uid) || (uid === id && after.role === before.role && validClassChange && affectedKeys(before, after).every((k) => USER_KEYS.includes(k)));
+      }
       return false;
     }
     if (p[0] === 'learners' && p.length === 4) return uid === p[1];
@@ -90,24 +97,37 @@ function createDb(opts) {
       // classes/{code}/exams/{eid}[/pages|key|subs/{id}] — bản port firestore.rules
       const code = p[1];
       const owns = ownsClass(uid, code);
-      const member = !!uid && docs.has('classes/' + code + '/members/' + uid);
+      const member = !!uid && classIsActive(code) && docs.has('classes/' + code + '/members/' + uid);
+      const exam = docs.get('classes/' + code + '/exams/' + p[3]);
+      const active = exam && !exam.deleting;
       if (p.length <= 4) {
-        if (op === 'get' || op === 'list') return owns || member;
-        if (op === 'create') return owns && after.teacherId === uid;
+        if (op === 'list') return owns || member;
+        if (op === 'get') return owns || (member && (!exam || active));
+        if (op === 'create') return owns && classIsActive(code) && after.teacherId === uid;
         return owns;
       }
       const sub = p[4];
       const eid = p[3];
-      if (sub === 'pages') return op === 'get' || op === 'list' ? owns || member : owns;
+      if (sub === 'pages') return op === 'get' || op === 'list' ? owns || (member && active) : owns;
       if (sub === 'key') {
-        if (op === 'get' || op === 'list') return owns || docs.has('classes/' + code + '/exams/' + eid + '/subs/' + uid);
+        if (op === 'get' || op === 'list') return owns || (member && active && docs.has('classes/' + code + '/exams/' + eid + '/subs/' + uid));
         return owns;
       }
       if (sub === 'subs') {
         if (p.length === 5) return op === 'list' && owns;
         const id = p[5];
-        if (op === 'get') return uid === id || owns;
-        if (op === 'create') return uid === id && member && after.uid === id && docs.has('classes/' + code + '/exams/' + eid);
+        if (op === 'get') return owns || (uid === id && member && active);
+        if (op === 'create') {
+          const fields = ['uid', 'name', 'answers', 'tl', 'startedAt', 'submittedAt', 'at'];
+          return uid === id && member && active && after.uid === id
+            && Object.keys(after).every((key) => fields.includes(key)) && typeof after.name === 'string'
+            && Array.isArray(after.answers) && after.answers.length === exam.nTn
+            && after.answers.every((a) => ['', 'A', 'B', 'C', 'D'].includes(a))
+            && Array.isArray(after.tl) && after.tl.length === exam.nTl
+            && after.tl.every((v) => v === null || typeof v === 'boolean')
+            && (after.startedAt === null || Number.isInteger(after.startedAt))
+            && Number.isInteger(after.submittedAt) && typeof after.at?.__ts === 'number';
+        }
         if (op === 'delete') return owns;
         return false;
       }
@@ -118,7 +138,7 @@ function createDb(opts) {
       if (p.length === 3 && op === 'list') return ownsClass(uid, code);
       const id = p[3];
       if (op === 'get') return uid === id || ownsClass(uid, code);
-      if (op === 'create') return uid === id && after.uid === id && docs.has('classes/' + code);
+      if (op === 'create') return uid === id && role(uid) === 'student' && after.uid === id && classIsActive(code) && !('help' in after);
       if (op === 'update') {
         let selfOk;
         if (rulesVariant === 'old') {
@@ -132,7 +152,7 @@ function createDb(opts) {
               ('help' in before && deq(after.help, before.help)));
         }
         const teacherOk = ownsClass(uid, code) && affectedKeys(before, after).every((k) => k === 'help');
-        return selfOk || teacherOk;
+        return (classIsActive(code) && selfOk) || teacherOk;
       }
       if (op === 'delete') return uid === id || ownsClass(uid, code);
       return false;
@@ -201,6 +221,18 @@ function createDb(opts) {
       const before = docs.get(path);
       if (!allow('delete', path, uid, before)) return deny('delete', path);
       docs.delete(path);
+      return {};
+    },
+    batch({ uid, writes }) {
+      const before = new Map(docs);
+      for (const write of writes) {
+        const result = handlers[write.op]({ ...write, uid });
+        if (result.error) {
+          docs.clear();
+          for (const [path, data] of before) docs.set(path, data);
+          return result;
+        }
+      }
       return {};
     },
   };

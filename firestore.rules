@@ -54,27 +54,38 @@ service cloud.firestore {
       return hasProfile() && myRole() == 'teacher';
     }
 
-    /** The uid that owns the given class, or null when the class is gone. */
-    function classOwner(code) {
-      return get(/databases/$(database)/documents/classes/$(code)).data.teacherId;
+    function classPath(code) {
+      return /databases/$(database)/documents/classes/$(code);
+    }
+
+    function classIsActive(code) {
+      return exists(classPath(code)) && !get(classPath(code)).data.get('deleting', false);
     }
 
     /** Học sinh đã vào lớp (có dòng trong danh sách lớp). */
     function isMember(code) {
       return signedIn()
+        && classIsActive(code)
         && exists(/databases/$(database)/documents/classes/$(code)/members/$(request.auth.uid));
     }
 
     function ownsClass(code) {
       return signedIn()
-        && exists(/databases/$(database)/documents/classes/$(code))
-        && classOwner(code) == request.auth.uid;
+        && get(classPath(code)).data.teacherId == request.auth.uid;
     }
 
     // -----------------------------------------------------------------------
     // users/{uid} — one document per account
     // -----------------------------------------------------------------------
     match /users/{uid} {
+      function validClassChange() {
+        let before = resource.data.get('classCode', null);
+        let after = request.resource.data.get('classCode', null);
+        return before == after
+          || ((!(before is string) || !existsAfter(/databases/$(database)/documents/classes/$(before)/members/$(uid)))
+            && (after == null || (after is string
+              && existsAfter(/databases/$(database)/documents/classes/$(after)/members/$(uid)))));
+      }
 
       // A student reads only their own document; an admin reads any of them.
       // Teachers deliberately do NOT get blanket read access here — they read
@@ -99,6 +110,7 @@ service cloud.firestore {
       allow update: if isAdmin()
         || (isSelf(uid)
           && request.resource.data.role == resource.data.role
+          && validClassChange()
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'classCode', 'className', 'grade', 'goal', 'dailyMinutes',
               'hasDiagnostic', 'xp', 'level', 'currentStreak', 'longestStreak',
@@ -164,13 +176,15 @@ service cloud.firestore {
       allow list: if ownsClass(code);
 
       // Joining. A student writes their own membership row and nobody else's;
-      // teachers are kept out so a class cannot be padded with accounts that
+      // other roles are kept out so a class cannot be padded with accounts that
       // never agreed to join. The class must exist: otherwise a client whose
       // class was deleted keeps recreating orphan rows under the dead code,
       // and a future class that lands on the same code inherits them.
       allow create: if isSelf(uid)
+        && myRole() == 'student'
         && request.resource.data.uid == uid
-        && exists(/databases/$(database)/documents/classes/$(code));
+        && classIsActive(code)
+        && !('help' in request.resource.data);
 
       // The student updates their own row (progress mirror + help requests),
       // but cannot mark their own question as answered or forge a reply.
@@ -181,6 +195,7 @@ service cloud.firestore {
       // hỏi, mọi lần đồng bộ tiến độ của học sinh vào lớp đều bị từ chối — giáo
       // viên thấy tiến độ "đứng yên" mãi.
       allow update: if (isSelf(uid)
+          && classIsActive(code)
           && request.resource.data.uid == resource.data.uid
           && (!('help' in request.resource.data)
               || request.resource.data.help.status == 'pending'
@@ -202,27 +217,48 @@ service cloud.firestore {
     //               để cho làm lại
     // -----------------------------------------------------------------------
     match /classes/{code}/exams/{eid} {
-      allow read: if ownsClass(code) || isMember(code);
-      allow create: if ownsClass(code) && request.resource.data.teacherId == request.auth.uid;
+      function examPath() {
+        return /databases/$(database)/documents/classes/$(code)/exams/$(eid);
+      }
+
+      function examIsActive() {
+        return exists(examPath()) && !get(examPath()).data.get('deleting', false);
+      }
+
+      allow list: if ownsClass(code) || isMember(code);
+      allow get: if ownsClass(code) || (isMember(code) && (!exists(examPath()) || examIsActive()));
+      allow create: if ownsClass(code) && classIsActive(code)
+        && request.resource.data.teacherId == request.auth.uid;
       allow update, delete: if ownsClass(code);
 
       match /pages/{pid} {
-        allow read: if ownsClass(code) || isMember(code);
+        allow read: if ownsClass(code) || (isMember(code) && examIsActive());
         allow write: if ownsClass(code);
       }
 
       match /key/{kid} {
         allow read: if ownsClass(code)
-          || exists(/databases/$(database)/documents/classes/$(code)/exams/$(eid)/subs/$(request.auth.uid));
+          || (isMember(code) && examIsActive()
+            && exists(/databases/$(database)/documents/classes/$(code)/exams/$(eid)/subs/$(request.auth.uid)));
         allow write: if ownsClass(code);
       }
 
       match /subs/{uid} {
-        allow get: if isSelf(uid) || ownsClass(code);
+        allow get: if ownsClass(code) || (isSelf(uid) && isMember(code) && examIsActive());
         allow list: if ownsClass(code);
-        allow create: if isSelf(uid) && isMember(code)
+        allow create: if isSelf(uid) && isMember(code) && examIsActive()
           && request.resource.data.uid == uid
-          && exists(/databases/$(database)/documents/classes/$(code)/exams/$(eid));
+          && request.resource.data.keys().hasOnly(['uid', 'name', 'answers', 'tl', 'startedAt', 'submittedAt', 'at'])
+          && request.resource.data.name is string
+          && request.resource.data.answers is list
+          && request.resource.data.answers.size() == get(examPath()).data.nTn
+          && request.resource.data.answers.hasOnly(['', 'A', 'B', 'C', 'D'])
+          && request.resource.data.tl is list
+          && request.resource.data.tl.size() == get(examPath()).data.nTl
+          && request.resource.data.tl.hasOnly([null, true, false])
+          && (request.resource.data.startedAt == null || request.resource.data.startedAt is int)
+          && request.resource.data.submittedAt is int
+          && request.resource.data.at == request.time;
         allow update: if false;
         allow delete: if ownsClass(code);
       }

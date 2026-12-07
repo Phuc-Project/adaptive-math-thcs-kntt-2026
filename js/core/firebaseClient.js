@@ -129,7 +129,7 @@
           'Authentication → Sign-in method để bật.'
         );
       case 'permission-denied':
-        return 'Không có quyền truy cập dữ liệu. Kiểm tra firestore.rules đã deploy chưa.';
+        return 'Tài khoản hiện tại không có quyền truy cập dữ liệu này.';
       case 'unavailable':
         return 'Không kết nối được máy chủ. Kiểm tra mạng rồi thử lại.';
       case 'failed-precondition':

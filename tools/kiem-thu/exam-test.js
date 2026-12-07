@@ -115,6 +115,16 @@ function check(name, ok, detail) {
     await page.evaluate(() => (window.location.hash = '#/exercises'));
     await page.waitForTimeout(800);
     check('Trang Bài tập dẫn sang Kho đề thi', await page.isVisible('a:has-text("Mở Kho đề thi")'));
+
+    await page.evaluate(() => (window.location.hash = '#/exams?id=g6a-CK1-2'));
+    const trueFalse = page.locator('.xm-row').filter({ has: page.getByRole('button', { name: /Câu 13 [a-d]\) đáp án Đúng/ }) });
+    await trueFalse.first().waitFor();
+    check('Câu Đúng/Sai có 4 ý với đúng hai lựa chọn mỗi ý', await trueFalse.count() === 4 && await trueFalse.locator('.xm-bubble').count() === 8);
+    await page.getByRole('button', { name: 'Câu 13 a) đáp án Sai', exact: true }).click();
+    await page.click('button:has-text("Nộp bài")');
+    await page.locator('.xm-result').waitFor();
+    check('Chấm đúng ý a và hiện đáp án gốc sau khi nộp', await page.getByRole('button', { name: 'Câu 13 a) đáp án Sai', exact: true }).evaluate((b) => b.classList.contains('is-key'))
+      && /a\) Sai/.test(await page.locator('[data-q="g6a-CK1-2-c13"] .xm-mark').textContent()));
   } finally {
     await browser.close();
     await close();

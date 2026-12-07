@@ -1,15 +1,17 @@
 # -*- coding: utf-8 -*-
 import json, re, collections
-SITE = r'C:\Users\laptop\Documents\đề án\adaptivemath-main'
-src = open(SITE + r'\data\questions.js', encoding='utf-8-sig').read()
+from pathlib import Path
+
+SITE = Path(__file__).resolve().parents[2]
+src = (SITE / 'data/questions.js').read_text(encoding='utf-8-sig')
 assert src.startswith('window.AM_QUESTION_BANK'), src[:40]
 data = json.loads(src[src.index('{'):src.rindex('}') + 1])
 qs = data['questions']
 print('total:', data['totalCount'], len(qs))
 assert data['totalCount'] == len(qs)
 
-topics_src = open(SITE + r'\js\core\topics.js', encoding='utf-8').read()
-topic_ids = set(re.findall(r"\['([0-9]-KNTT-[^']+)'", topics_src))
+topics_src = (SITE / 'js/core/topics.js').read_text(encoding='utf-8')
+topic_ids = set(re.findall(r'\["([6-9]-C\d+-B\d+)"', topics_src))
 print('topics in topics.js:', len(topic_ids))
 
 ids = set()
@@ -25,6 +27,8 @@ for q in qs:
             errs['mcq bad correct'] += 1
         if not all(o['content'].strip() for o in q['options']):
             errs['mcq empty option'] += 1
+        if len({o['content'].strip() for o in q['options']}) != len(q['options']):
+            errs['mcq duplicate option: ' + q['id']] += 1
     elif q['type'] == 'tf':
         if not (2 <= len(q['statements']) <= 5):
             errs['tf count'] += 1
@@ -60,3 +64,5 @@ print('questions with odd $ count:', unb)
 print(collections.Counter(q['type'] for q in qs))
 print(collections.Counter(q['level'] for q in qs))
 print(collections.Counter(q['source'] for q in qs if '::x-' in q['id']))
+if errs or unb:
+    raise SystemExit(1)

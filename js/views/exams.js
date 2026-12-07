@@ -54,18 +54,23 @@
 
   function loadDrafts() {
     try {
-      return JSON.parse(window.localStorage.getItem(DRAFT_KEY) || '{}') || {};
+      return JSON.parse(window.localStorage.getItem(draftStorageKey()) || '{}') || {};
     } catch (err) {
       return {};
     }
   }
 
-  function saveDraft(id, draft) {
+  function draftStorageKey() {
+    const user = AM.auth.currentUser();
+    return user ? DRAFT_KEY + ':' + user.uid : DRAFT_KEY + ':guest';
+  }
+
+  function saveDraft(storageKey, id, draft) {
     try {
-      const all = loadDrafts();
+      const all = JSON.parse(window.localStorage.getItem(storageKey) || '{}') || {};
       if (draft) all[id] = draft;
       else delete all[id];
-      window.localStorage.setItem(DRAFT_KEY, JSON.stringify(all));
+      window.localStorage.setItem(storageKey, JSON.stringify(all));
     } catch (err) {
       /* bộ nhớ đầy / bị chặn: bài vẫn làm được, chỉ không lưu dở */
     }
@@ -144,18 +149,32 @@
   }
 
   function bankScore(items, draft) {
-    if (!(items.length > 0 && items.every((x) => typeof x.pt === 'number'))) return null;
+    if (!items.length || items.some((x) => !Number.isFinite(x.pt) || (x.p === 'tn' && !x.ans))) return null;
     let score = 0;
     for (const x of items) {
       if (x.p === 'tn' && x.ans && draft.a[x.id] === x.ans) score += x.pt;
       else if (x.p !== 'tn' && draft.s[x.id] === true) score += x.pt;
     }
-    return { value: Math.round(score * 100) / 100, of: 10 };
+    return { value: Math.round(score * 100) / 100, of: items.reduce((total, x) => total + x.pt, 0), label: '(tự đánh giá)' };
+  }
+
+  function bankAnswerRows(item) {
+    const statements = [...String(item.key || '').matchAll(/\b([a-d])\)\s*(Đúng|Sai)/g)];
+    if (statements.length !== 4) return [{ id: item.id, n: item.n, ans: item.ans || null, item: item }];
+    return statements.map(([, part, key]) => ({
+      id: item.id + ':' + part,
+      n: item.n + ' ' + part + ')',
+      label: item.n.replace(/^Câu\s+/, '') + part,
+      ans: key === 'Đúng' ? 'Đ' : 'S',
+      choices: ['Đ', 'S'],
+      item: item,
+    }));
   }
 
   function bankModel(e, items, ctx) {
     const tn = items.filter((x) => x.p === 'tn');
     const tl = items.filter((x) => x.p !== 'tn');
+    const rows = new Map(tn.map((x) => [x.id, bankAnswerRows(x)]));
     return {
       draftKey: e.id,
       backHref: '#/exams' + (e.g !== (ctx.profile && ctx.profile.grade) ? '?grade=' + e.g : ''),
@@ -165,7 +184,7 @@
       head: { title: (e.title || X.EXAM_TYPE_LABELS[e.type]).toUpperCase(), src: bankSource(e), no: 'Đề số ' + e.no, grade: e.g },
       time: e.time,
       count: items.length,
-      tn: tn.map((x) => ({ id: x.id, n: x.n, ans: x.ans || null, item: x })),
+      tn: tn.flatMap((x) => rows.get(x.id)),
       tl: tl.map((x) => ({ id: x.id, n: x.n, pt: x.pt, key: x.key, item: x })),
       jump: true,
       canRetry: true,
@@ -199,7 +218,12 @@
         // Ghi từng câu vào hồ sơ: trắc nghiệm có khóa → đúng/sai; tự luận → tự đánh giá.
         const rec = AM.exerciseResults && AM.exerciseResults.record;
         if (!rec) return;
-        for (const x of tn) if (x.ans && draft.a[x.id]) rec(ctx, x, draft.a[x.id] === x.ans, draft.a[x.id]);
+        for (const x of tn) {
+          const parts = rows.get(x.id);
+          if (parts.every((p) => p.ans && draft.a[p.id])) {
+            rec(ctx, x, parts.every((p) => draft.a[p.id] === p.ans), parts.map((p) => draft.a[p.id]).join(' · '));
+          }
+        }
         for (const x of tl) if (typeof draft.s[x.id] === 'boolean') rec(ctx, x, draft.s[x.id], null);
       },
     };
@@ -211,12 +235,13 @@
 
   function examRunner(model, ctx) {
     const total = model.time * 60;
+    const storageKey = draftStorageKey();
     const st = {
       draft: model.initial || loadDrafts()[model.draftKey] || newDraft(),
       zoom: 1,
       timer: null,
       busy: false,
-      error: null,
+      error: model.initialError || null,
     };
     const root = el('div', {});
     let paperNode = null;
@@ -226,7 +251,7 @@
     const remaining = () => (st.draft.start ? total - (Date.now() - st.draft.start) / 1000 : total);
 
     function persist() {
-      saveDraft(model.draftKey, st.draft);
+      saveDraft(storageKey, model.draftKey, st.draft);
     }
 
     function start() {
@@ -258,6 +283,7 @@
 
     function choose(q, letter) {
       if (submitted() || st.busy) return;
+      if (remaining() <= 0) return void submit(true);
       start();
       if (st.draft.a[q.id] === letter) delete st.draft.a[q.id];
       else st.draft.a[q.id] = letter;
@@ -267,6 +293,7 @@
 
     function selfMark(q, ok) {
       if (submitted() || st.busy) return;
+      if (remaining() <= 0) return void submit(true);
       start();
       if (st.draft.s[q.id] === ok) delete st.draft.s[q.id];
       else st.draft.s[q.id] = ok;
@@ -289,12 +316,13 @@
       st.error = null;
       redrawSheet();
       try {
-        await model.onSubmit(Object.assign({}, st.draft, { done: doneAt }));
-        st.draft.done = doneAt;
+        const result = await model.onSubmit(Object.assign({}, st.draft, { done: doneAt }));
+        st.draft = result ? result.draft : Object.assign({}, st.draft, { done: doneAt });
+        st.error = result && result.error;
         persist();
       } catch (err) {
         st.error = err;
-        ensureTimer();
+        if (remaining() > 0) ensureTimer();
       }
       st.busy = false;
       redrawAll();
@@ -304,12 +332,12 @@
     function retry() {
       if (!window.confirm('Làm lại đề này từ đầu? Phiếu trả lời hiện tại sẽ bị xóa.')) return;
       st.draft = newDraft();
-      saveDraft(model.draftKey, null);
+      saveDraft(storageKey, model.draftKey, null);
       redrawAll();
     }
 
     function jumpTo(q) {
-      const node = U.qs('[data-q="' + q.id + '"]', root);
+      const node = U.qs('[data-q="' + (q.item ? q.item.id : q.id) + '"]', root);
       if (!node) return;
       node.scrollIntoView({ behavior: 'smooth', block: 'center' });
       node.classList.remove('is-flash');
@@ -322,6 +350,7 @@
     function mark(item) {
       if (!submitted()) return null;
       if (item.p === 'tn') {
+        if (item.key && !item.ans) return el('div', { class: 'xm-mark' }, 'Đáp án: ' + item.key);
         const chosen = st.draft.a[item.id];
         if (!item.ans) {
           return el('div', { class: 'xm-mark is-none' }, chosen ? 'Em chọn ' + chosen + ' · đề không có đáp án' : 'Chưa trả lời');
@@ -401,6 +430,8 @@
       const answered = Object.keys(st.draft.a).length;
       const assessed = Object.keys(st.draft.s).length;
       const keyed = model.tn.filter((q) => q.ans);
+      const resultUnit = model.tn.some((q) => q.choices) ? ' mục có đáp án'
+        : keyed.length < model.tn.length ? ' câu có đáp án' : ' câu';
       const correct = keyed.filter((q) => st.draft.a[q.id] === q.ans).length;
       const tlDone = model.tl.filter((q) => st.draft.s[q.id] === true).length;
       const score = done && model.score ? model.score(st.draft) : null;
@@ -422,7 +453,7 @@
             score ? el('div', { class: 'xm-score' }, fmtNum(score.value), el('small', {}, '/' + fmtNum(score.of) + ' điểm' + (score.label ? ' ' + score.label : ''))) : null,
             model.tn.length
               ? keyed.length
-                ? el('div', {}, 'Trắc nghiệm: đúng ', el('strong', {}, correct + '/' + keyed.length), keyed.length < model.tn.length ? ' câu có đáp án' : ' câu')
+                ? el('div', {}, 'Trắc nghiệm: đúng ', el('strong', {}, correct + '/' + keyed.length), resultUnit)
                 : el('div', {}, 'Trắc nghiệm: ', el('strong', {}, answered + '/' + model.tn.length), ' câu đã tô · ', model.noKeyNote || 'đề chưa có đáp án')
               : null,
             model.tl.length ? el('div', {}, 'Tự luận: làm được ', el('strong', {}, tlDone + '/' + model.tl.length), ' câu (tự đánh giá)') : null,
@@ -446,9 +477,9 @@
                   'div',
                   { class: 'xm-row' },
                   model.jump
-                    ? el('button', { class: 'xm-qno', type: 'button', title: 'Xem ' + q.n + ' trên đề', onclick: () => jumpTo(q) }, String(i + 1))
+                    ? el('button', { class: 'xm-qno', type: 'button', title: 'Xem ' + q.n + ' trên đề', onclick: () => jumpTo(q) }, q.label || String(i + 1))
                     : el('span', { class: 'xm-qno' }, String(i + 1)),
-                  ['A', 'B', 'C', 'D'].map((L) =>
+                  (q.choices || ['A', 'B', 'C', 'D']).map((L) =>
                     el(
                       'button',
                       {
@@ -460,7 +491,7 @@
                         ),
                         type: 'button',
                         disabled: done || st.busy || null,
-                        'aria-label': q.n + ' đáp án ' + L,
+                        'aria-label': q.n + ' đáp án ' + (q.choices ? (L === 'Đ' ? 'Đúng' : 'Sai') : L),
                         'aria-pressed': chosen === L ? 'true' : 'false',
                         onclick: () => choose(q, L),
                       },
@@ -576,26 +607,43 @@
   // -------------------------------------------------------------------------
 
   /** Mô hình đề lớp cho trình làm đề. `sub`: bài đã nộp (hoặc null), `ans`: đáp án (nếu đọc được). */
-  function classModel(code, ex, pages, sub, ans) {
+  function draftFromSubmission(sub) {
+    const done = sub.submittedAt || Date.now();
+    const draft = { a: {}, s: {}, start: sub.startedAt || done, done: done };
+    sub.answers.forEach((letter, i) => {
+      if (letter) draft.a['q' + (i + 1)] = letter;
+    });
+    sub.tl.forEach((v, i) => {
+      if (typeof v === 'boolean') draft.s['t' + (i + 1)] = v;
+    });
+    return draft;
+  }
+
+  async function classAnswerKey(code, ex) {
+    try {
+      const key = ex.hasKey ? await AM.classExams.key(code, ex.id) : [];
+      if (ex.hasKey && !key.some(Boolean)) throw new Error('Thiếu dữ liệu đáp án.');
+      return { key: key, error: null };
+    } catch (err) {
+      return { key: [], error: new Error('Bài đã nộp. Chưa tải được đáp án. Hãy mở lại đề để thử lại.') };
+    }
+  }
+
+  function classModel(code, ex, pages, sub, answer) {
     const tn = [];
-    for (let i = 0; i < ex.nTn; i++) tn.push({ id: 'q' + (i + 1), n: 'Câu ' + (i + 1), ans: (ans && ans[i]) || null, p: 'tn' });
+    for (let i = 0; i < ex.nTn; i++) tn.push({ id: 'q' + (i + 1), n: 'Câu ' + (i + 1), ans: answer.key[i] || null, p: 'tn' });
     const tl = [];
     for (let i = 0; i < ex.nTl; i++) tl.push({ id: 't' + (i + 1), n: 'Tự luận ' + (i + 1), p: 'tl' });
 
-    let initial = null;
-    if (sub) {
-      initial = { a: {}, s: {}, start: sub.startedAt || sub.submittedAt, done: sub.submittedAt || Date.now() };
-      sub.answers.forEach((L, i) => {
-        if (L) initial.a['q' + (i + 1)] = L;
-      });
-      sub.tl.forEach((v, i) => {
-        if (typeof v === 'boolean') initial.s['t' + (i + 1)] = v;
-      });
-    }
+    const draftKey = 'c:' + code + ':' + ex.id;
+    const local = loadDrafts()[draftKey];
+    if (sub) saveDraft(draftStorageKey(), draftKey, draftFromSubmission(sub));
+    else if (local && local.done) saveDraft(draftStorageKey(), draftKey, null);
 
     const model = {
-      draftKey: 'c:' + code + ':' + ex.id,
-      initial: initial,
+      draftKey: draftKey,
+      initial: sub ? draftFromSubmission(sub) : local && !local.done ? local : newDraft(),
+      initialError: answer.error,
       backHref: '#/exams',
       h1: ex.title,
       sub: (TYPE_SHORT[ex.type] || 'Đề') + (ex.teacherName ? ' · Giáo viên ' + ex.teacherName + ' giao' : ''),
@@ -609,26 +657,27 @@
       jump: false,
       canRetry: false,
       sol: [],
-      noKeyNote: 'giáo viên chưa nhập đáp án',
+      noKeyNote: ex.hasKey ? 'chưa tải được đáp án' : 'giáo viên chưa nhập đáp án',
       score: function (draft) {
         if (ex.tnPoints === null || !ex.nTn) return null;
         const r = AM.classExams.grade(ex, tn.map((q) => draft.a[q.id] || ''), tn.map((q) => q.ans || ''));
         return r.score === null ? null : { value: r.score, of: ex.tnPoints, label: 'phần trắc nghiệm' };
       },
-      noScoreNote: ex.nTl ? 'Phần tự luận do giáo viên chấm.' : null,
+      noScoreNote: ex.nTl ? 'Phần tự luận dùng để tự đánh giá.' : null,
       body: function () {
         return pages.map((p, i) => el('div', { class: 'xm-page', 'data-page': i + 1 }, pageImg(p.src, p.w, p.h, 'Trang ' + (i + 1))));
       },
       onSubmit: async function (draft) {
-        await AM.classExams.submit(code, ex.id, {
+        const saved = await AM.classExams.submit(code, ex.id, {
           answers: tn.map((q) => draft.a[q.id] || ''),
           tl: tl.map((q) => (typeof draft.s[q.id] === 'boolean' ? draft.s[q.id] : null)),
           startedAt: draft.start,
           submittedAt: draft.done,
         });
         // Đã có bài nộp → được đọc đáp án.
-        const key = ex.hasKey ? await AM.classExams.key(code, ex.id) : [];
-        tn.forEach((q, i) => (q.ans = key[i] || null));
+        const result = await classAnswerKey(code, ex);
+        tn.forEach((q, i) => (q.ans = result.key[i] || null));
+        return { draft: draftFromSubmission(saved), error: result.error };
       },
     };
     return model;
@@ -638,14 +687,17 @@
     const code = params.cls;
     const container = el('div', {});
     let cleanup = null;
+    let active = true;
     U.mount(container, ui.page({ title: 'Kho đề thi', activeRoute: '#/exams' }, loading('Đang mở đề…')));
     (async function () {
       try {
         const ex = await AM.classExams.get(code, params.id);
-        if (!ex) throw new Error('Đề này không còn (giáo viên đã xóa) hoặc em không ở trong lớp.');
+        if (!ex || ex.deleting) throw new Error('Đề này không còn hoặc em không ở trong lớp.');
         const [pages, sub] = await Promise.all([AM.classExams.pages(code, ex.id), AM.classExams.mySubmission(code, ex.id)]);
-        const ans = sub && ex.hasKey ? await AM.classExams.key(code, ex.id) : null;
-        const run = examRunner(classModel(code, ex, pages, sub, ans), ctx);
+        if (!pages.length || pages.length !== ex.pages) throw new Error('Đề chưa đủ trang. Hãy báo giáo viên kiểm tra tệp.');
+        const answer = sub ? await classAnswerKey(code, ex) : { key: [], error: null };
+        if (!active) return;
+        const run = examRunner(classModel(code, ex, pages, sub, answer), ctx);
         cleanup = run.cleanup;
         U.mount(container, ui.page({ title: 'Kho đề thi', activeRoute: '#/exams' }, run.node));
       } catch (err) {
@@ -659,7 +711,7 @@
         );
       }
     })();
-    return { node: container, cleanup: () => cleanup && cleanup() };
+    return { node: container, cleanup: () => { active = false; if (cleanup) cleanup(); } };
   }
 
   function classExamCard(code, ex, drafts) {
@@ -782,6 +834,7 @@
       AM.classExams
         .list(code)
         .then(function (list) {
+          list = list.filter((ex) => !ex.deleting);
           U.mount(
             classSlot,
             list.length
@@ -794,8 +847,8 @@
               : null,
           );
         })
-        .catch(function () {
-          U.mount(classSlot, null);
+        .catch(function (err) {
+          U.mount(classSlot, errorBox(err), el('a', { class: 'btn btn-outline btn-sm', href: '#/classroom' }, 'Kiểm tra lớp của em'));
         });
     }
 
@@ -866,6 +919,7 @@
         type: 'number',
         min: min,
         max: max,
+        step: key === 'tnPoints' ? 'any' : 1,
         value: f[key],
         oninput: (e) => {
           f[key] = e.target.value === '' ? '' : Number(e.target.value);
@@ -876,10 +930,22 @@
 
     const keyHint = el('span', { class: 'muted-sm' });
     function renderKeyHint() {
-      const parsed = AM.classExams.parseKey(f.key);
-      if (!f.key) keyHint.textContent = 'Bỏ trống nếu chưa có đáp án — học sinh vẫn làm được, chưa chấm tự động.';
-      else keyHint.textContent = 'Đọc được ' + parsed.length + ' đáp án' + (f.nTn && parsed.length !== f.nTn ? ' — chưa khớp ' + f.nTn + ' câu trắc nghiệm.' : '.');
-      keyHint.style.color = f.key && f.nTn && parsed.length !== f.nTn ? 'var(--red-pen)' : '';
+      keyHint.style.color = '';
+      try {
+        const parsed = AM.classExams.parseKey(f.key);
+        if (!parsed.length) {
+          keyHint.textContent = 'Bỏ trống nếu chưa có đáp án.';
+        } else if (parsed.length !== Number(f.nTn)) {
+          keyHint.textContent = 'Đáp án có ' + parsed.length + ' vị trí, cần khớp số câu trắc nghiệm.';
+          keyHint.style.color = 'var(--red-pen)';
+        } else {
+          const keyed = parsed.filter(Boolean).length;
+          keyHint.textContent = keyed + '/' + parsed.length + ' câu có đáp án.' + (keyed < parsed.length ? ' Chỉ đếm câu đúng, chưa quy đổi điểm.' : '');
+        }
+      } catch (err) {
+        keyHint.textContent = err.message;
+        keyHint.style.color = 'var(--red-pen)';
+      }
     }
 
     function renderPreview() {
@@ -955,16 +1021,11 @@
     }
 
     async function save() {
+      if (f.busy) return;
       f.error = null;
-      const ans = AM.classExams.parseKey(f.key);
       try {
+        const ans = AM.classExams.parseKey(f.key);
         if (!f.pages.length) throw new Error('Chọn tệp đề (PDF hoặc ảnh) trước.');
-        if (!String(f.title).trim()) throw new Error('Đặt tên cho đề.');
-        if (!(f.time >= 5 && f.time <= 240)) throw new Error('Thời gian làm bài từ 5 đến 240 phút.');
-        if (!(f.nTn >= 0 && f.nTn <= 80) || !(f.nTl >= 0 && f.nTl <= 30) || f.nTn + f.nTl === 0) {
-          throw new Error('Nhập số câu trắc nghiệm và/hoặc số câu tự luận.');
-        }
-        if (f.key && ans.length !== f.nTn) throw new Error('Đáp án có ' + ans.length + ' câu nhưng đề có ' + f.nTn + ' câu trắc nghiệm.');
         f.busy = true;
         f.status = 'Đang nén ảnh…';
         render();
@@ -983,11 +1044,7 @@
             tnPoints: f.tnPoints === '' ? null : Number(f.tnPoints),
           },
           imgs,
-          f.key ? ans : [],
-          (i, n) => {
-            const s = U.qs('.xm-up-status', node);
-            if (s) s.textContent = 'Đang tải lên trang ' + i + '/' + n + '…';
-          },
+          ans,
         );
         f.busy = false;
         onDone();
@@ -1198,14 +1255,14 @@
       } catch (err) {
         listErr = err;
       }
-      const showForm = params.new === '1' || (!listErr && list.length === 0);
+      const showForm = !listErr && (params.new === '1' || list.length === 0);
       const counts = {};
       await Promise.all(
         list.map((ex) =>
           AM.classExams
             .submissions(code, ex.id)
             .then((s) => (counts[ex.id] = s.length))
-            .catch(() => (counts[ex.id] = 0)),
+            .catch(() => (counts[ex.id] = null)),
         ),
       );
       U.mount(
@@ -1228,8 +1285,14 @@
               classes.map((c) => el('a', { class: U.cn('ex-chip', c.code === code && 'is-active'), href: '#/exams?cls=' + c.code }, c.name + ' · ' + c.code)),
             ),
           ),
-          listErr ? errorBox(listErr) : null,
-          showForm
+          listErr
+            ? el('div', { class: 'stack-sm' },
+                ['permission-denied', 'firestore/permission-denied'].includes(listErr.code)
+                  ? ui.banner('error', 'Lớp đã tải được nhưng Firebase từ chối mở danh sách đề. Nếu lỗi tiếp diễn, báo quản trị viên để kiểm tra quy tắc Firestore của Kho đề thi.')
+                  : errorBox(listErr),
+                el('a', { class: 'btn btn-outline', href: '#/exams?cls=' + code + '&t=' + Date.now() }, 'Tải lại danh sách'),
+              )
+            : showForm
             ? uploadForm(code, () => {
                 window.location.hash = '#/exams?cls=' + code + '&t=' + Date.now();
               })
@@ -1259,7 +1322,9 @@
                           el('span', {}, U.icon('description'), ex.pages + ' trang'),
                           ex.hasKey ? el('span', { class: 'xm-has-key' }, U.icon('fact_check'), 'Có đáp án') : el('span', {}, 'Chưa có đáp án'),
                         ),
-                        ui.pill(counts[ex.id] + ' bài nộp', counts[ex.id] ? 'green' : 'sky', 'inbox'),
+                        ex.deleting
+                          ? ui.pill('Đang xóa đề', 'amber', 'delete')
+                          : ui.pill(counts[ex.id] === null ? 'Chưa tải được số bài nộp' : counts[ex.id] + ' bài nộp', counts[ex.id] ? 'green' : 'sky', 'inbox'),
                       ),
                       el('span', { class: 'btn btn-sm btn-outline xm-file-open' }, 'Xem bài nộp'),
                     ),

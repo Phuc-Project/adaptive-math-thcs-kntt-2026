@@ -143,16 +143,22 @@
    * Kept on the user document rather than only on the membership row so the
    * app knows where to look on the next sign-in without scanning every class.
    */
-  async function setClassCode(code, className) {
+  async function setClassCode(code, className, batch) {
     if (!state.user || !fb.isReady()) return;
-    await userDoc(state.user.uid).update({
+    const uid = state.user.uid;
+    const ref = userDoc(uid);
+    const fields = {
       classCode: code,
       className: className || null,
-    });
-    state.profile = Object.assign({}, state.profile, {
-      classCode: code,
-      className: className || null,
-    });
+    };
+    if (batch) {
+      batch.update(ref, fields);
+      await batch.commit();
+    } else {
+      await ref.update(fields);
+    }
+    if (!state.user || state.user.uid !== uid) return;
+    state.profile = Object.assign({}, state.profile, fields);
     notify();
   }
 
@@ -273,18 +279,19 @@
    */
   async function updateSummary(summary) {
     if (!state.user || !fb.isReady()) return;
+    const uid = state.user.uid;
     try {
-      await userDoc(state.user.uid).update(
+      await userDoc(uid).update(
         Object.assign({}, summary, { lastActiveAt: fb.serverTimestamp() }),
       );
-      state.profile = Object.assign({}, state.profile, summary);
+      if (state.user && state.user.uid === uid) state.profile = Object.assign({}, state.profile, summary);
     } catch (err) {
       console.warn('[auth] Không cập nhật được tóm tắt tiến độ:', fb.describeError(err));
     }
 
     // Best-effort and deliberately separate: a student who has left their class
     // (or never joined one) must still get their own summary saved above.
-    if (AM.classroom && classCode()) {
+    if (state.user && state.user.uid === uid && AM.classroom && classCode()) {
       try {
         await AM.classroom.mirrorProgress(classCode(), summary);
       } catch (err) {

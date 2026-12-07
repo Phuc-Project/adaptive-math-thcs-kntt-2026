@@ -5,7 +5,7 @@
  *
  *   classes/{CODE}/exams/{id}              title, type, grade, time, nTn, nTl, tnPoints,
  *                                          pages, hasKey, teacherId, teacherName, createdAt
- *   classes/{CODE}/exams/{id}/pages/{n}    { n, img: "data:image/webp;base64,…", w, h }  (≤ ~850 KB/trang)
+ *   classes/{CODE}/exams/{id}/pages/{n}    { n, img: "data:image/webp;base64,…", w, h }  (≤ 800 KiB/trang)
  *   classes/{CODE}/exams/{id}/key/main     { ans: ['A','C',…] }   — đáp án trắc nghiệm
  *   classes/{CODE}/exams/{id}/subs/{uid}   bài nộp: uid, name, answers[], tl[], startedAt, submittedAt
  *
@@ -26,8 +26,10 @@
 
   const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/';
   const PAGE_W = 1100; // px — đủ nét cho chữ đề in A4, ảnh WebP ~100–250 KB
-  const MAX_BYTES = 850 * 1024; // giới hạn một tài liệu Firestore là 1 MiB
+  const MAX_BYTES = 800 * 1024; // 12 trang và metadata vẫn nằm dưới giới hạn 10 MiB của một batch
   const MAX_PAGES = 12;
+  const EXAM_TYPES = ['GK1', 'CK1', 'GK2', 'CK2', 'V10', 'KT'];
+  const LETTER = /^[A-D]$/;
 
   function requireReady() {
     if (!fb.isReady()) throw new Error(fb.initError() || 'Firebase chưa sẵn sàng.');
@@ -54,6 +56,7 @@
       tnPoints: typeof d.tnPoints === 'number' ? d.tnPoints : null,
       pages: d.pages || 0,
       hasKey: !!d.hasKey,
+      deleting: d.deleting === true,
       teacherName: d.teacherName || '',
       createdAt: toDate(d.createdAt),
     };
@@ -102,79 +105,104 @@
     requireReady();
     const user = AM.auth.currentUser();
     if (!user) return null;
-    const snap = await examDoc(code, id).collection('subs').doc(user.uid).get();
-    if (!snap.exists) return null;
-    const d = snap.data() || {};
-    return { answers: d.answers || [], tl: d.tl || [], startedAt: d.startedAt || null, submittedAt: d.submittedAt || null };
+    const snap = await examDoc(code, id).collection('subs').doc(user.uid).get({ source: 'server' });
+    return snap.exists ? submissionFromDoc(snap) : null;
+  }
+
+  function submissionFromDoc(doc) {
+    const d = doc.data() || {};
+    const recordedAt = toDate(d.at);
+    return {
+      uid: doc.id,
+      name: d.name || '(học sinh)',
+      answers: Array.isArray(d.answers) ? d.answers : [],
+      tl: Array.isArray(d.tl) ? d.tl : [],
+      startedAt: d.startedAt || null,
+      submittedAt: d.submittedAt || (recordedAt ? recordedAt.getTime() : null),
+    };
   }
 
   async function submit(code, id, payload) {
     requireReady();
     const user = AM.auth.currentUser();
     if (!user) throw new Error('Bạn cần đăng nhập.');
-    await examDoc(code, id)
-      .collection('subs')
-      .doc(user.uid)
-      .set({
-        uid: user.uid,
-        name: AM.auth.displayName(),
-        answers: payload.answers,
-        tl: payload.tl,
-        startedAt: payload.startedAt || null,
-        submittedAt: payload.submittedAt || Date.now(),
-        at: fb.serverTimestamp(),
-      });
+    const ref = examDoc(code, id).collection('subs').doc(user.uid);
+    const data = {
+      uid: user.uid,
+      name: AM.auth.displayName(),
+      answers: payload.answers,
+      tl: payload.tl,
+      startedAt: payload.startedAt || null,
+      submittedAt: payload.submittedAt || Date.now(),
+    };
+    try {
+      await ref.set(Object.assign({ at: fb.serverTimestamp() }, data));
+      return data;
+    } catch (err) {
+      // Another device may already have submitted. Display the accepted answers.
+      if (err.code !== 'permission-denied') throw err;
+      const existing = await ref.get({ source: 'server' });
+      if (!existing.exists) throw err;
+      return submissionFromDoc(existing);
+    }
   }
 
   // ---------------------------------------------------------------------------
   // Giáo viên
   // ---------------------------------------------------------------------------
 
-  /** Tạo đề: tài liệu đề → từng trang → đáp án. Trả về id đề. */
-  async function create(code, meta, pageImgs, ans, onProgress) {
+  /** Xuất bản đề, các trang và đáp án trong cùng một batch. */
+  async function create(code, meta, pageImgs, ans) {
     requireReady();
     const user = AM.auth.currentUser();
     if (!user) throw new Error('Bạn cần đăng nhập.');
-    if (!pageImgs.length) throw new Error('Chưa có trang đề nào.');
+    const title = meta.title.trim();
+    const { nTn, nTl, time, tnPoints } = meta;
+    if (!title || title.length > 200) throw new Error('Tên đề cần từ 1 đến 200 ký tự.');
+    if (!EXAM_TYPES.includes(meta.type) || ![6, 7, 8, 9].includes(meta.grade)) throw new Error('Loại đề hoặc khối lớp không hợp lệ.');
+    if (!Number.isInteger(time) || time < 5 || time > 240) throw new Error('Thời gian làm bài phải là số nguyên từ 5 đến 240 phút.');
+    if (![nTn, nTl].every(Number.isInteger) || nTn < 0 || nTn > 80 || nTl < 0 || nTl > 30 || nTn + nTl === 0) {
+      throw new Error('Nhập số câu nguyên, tối đa 80 câu trắc nghiệm và 30 câu tự luận.');
+    }
+    if (tnPoints != null && (!Number.isFinite(tnPoints) || tnPoints < 0 || tnPoints > 10 || !nTn)) {
+      throw new Error('Điểm phần trắc nghiệm phải từ 0 đến 10 và đề phải có câu trắc nghiệm.');
+    }
+    if (!pageImgs.length || pageImgs.length > MAX_PAGES || pageImgs.some((p) => p.src.length > MAX_BYTES)) {
+      throw new Error('Đề cần từ 1 đến ' + MAX_PAGES + ' trang và mỗi trang phải vừa giới hạn dung lượng.');
+    }
+    if (ans.length && (ans.length !== nTn || ans.some((x) => x !== '' && !LETTER.test(x)))) {
+      throw new Error('Đáp án phải khớp số câu trắc nghiệm.');
+    }
+    const hasKey = ans.some((x) => LETTER.test(x));
     const ref = examsCol(code).doc();
-    const keyOk = ans.length > 0 && ans.every((x) => /^[A-D]$/.test(x));
-    await ref.set({
-      title: meta.title,
+    const batch = fb.db().batch();
+    batch.set(ref, {
+      title: title,
       type: meta.type,
       grade: meta.grade,
       time: meta.time,
       nTn: meta.nTn,
       nTl: meta.nTl,
-      tnPoints: typeof meta.tnPoints === 'number' ? meta.tnPoints : null,
+      tnPoints: tnPoints ?? null,
       pages: pageImgs.length,
-      hasKey: keyOk,
+      hasKey: hasKey,
       teacherId: user.uid,
       teacherName: AM.auth.displayName(),
       createdAt: fb.serverTimestamp(),
     });
     for (let i = 0; i < pageImgs.length; i++) {
       const p = pageImgs[i];
-      await ref.collection('pages').doc(String(i + 1).padStart(2, '0')).set({ n: i + 1, img: p.src, w: p.w, h: p.h });
-      if (onProgress) onProgress(i + 1, pageImgs.length);
+      batch.set(ref.collection('pages').doc(String(i + 1).padStart(2, '0')), { n: i + 1, img: p.src, w: p.w, h: p.h });
     }
-    if (keyOk) await ref.collection('key').doc('main').set({ ans: ans });
+    if (hasKey) batch.set(ref.collection('key').doc('main'), { ans: ans });
+    await batch.commit();
     return ref.id;
   }
 
   async function submissions(code, id) {
     requireReady();
     const snap = await examDoc(code, id).collection('subs').get();
-    return snap.docs.map(function (doc) {
-      const d = doc.data() || {};
-      return {
-        uid: doc.id,
-        name: d.name || '(học sinh)',
-        answers: d.answers || [],
-        tl: d.tl || [],
-        startedAt: d.startedAt || null,
-        submittedAt: d.submittedAt || null,
-      };
-    });
+    return snap.docs.map(submissionFromDoc);
   }
 
   /** Cho học sinh làm lại: xóa bài nộp. */
@@ -187,6 +215,7 @@
   async function remove(code, id) {
     requireReady();
     const ref = examDoc(code, id);
+    await ref.update({ deleting: true });
     for (const sub of ['pages', 'subs', 'key']) {
       const snap = await ref.collection(sub).get();
       await Promise.all(snap.docs.map((d) => d.ref.delete()));
@@ -203,23 +232,32 @@
     let correct = 0;
     let keyed = 0;
     for (let i = 0; i < exam.nTn; i++) {
-      if (!ans[i]) continue;
+      if (!LETTER.test(ans[i] || '')) continue;
       keyed++;
       if (answers[i] === ans[i]) correct++;
     }
     const score =
-      exam.tnPoints !== null && keyed ? Math.round((correct / exam.nTn) * exam.tnPoints * 100) / 100 : null;
+      Number.isFinite(exam.tnPoints) && keyed === exam.nTn && keyed > 0
+        ? Math.round((correct / keyed) * exam.tnPoints * 100) / 100
+        : null;
     return { correct: correct, keyed: keyed, score: score };
   }
 
   /** "1A 2B 3_ 4D" → ['A','B','','D'] ("_" hoặc "?" = câu không có đáp án). */
   function parseKey(text) {
-    return String(text || '')
-      .toUpperCase()
-      .replace(/\d+\s*[.:)-]?\s*/g, ' ')
-      .split('')
-      .filter((c) => /[A-D_?]/.test(c))
-      .map((c) => (/[A-D]/.test(c) ? c : ''));
+    const raw = String(text || '').trim().toUpperCase();
+    if (!raw) return [];
+    const letters = raw.replace(/[\s,;]+/g, '');
+    if (/^[A-D_?]+$/.test(letters)) return Array.from(letters, (c) => LETTER.test(c) ? c : '');
+
+    const entries = [...raw.matchAll(/(\d+)\s*[.:)-]?\s*([A-D_?])/g)];
+    if (!entries.length || raw.replace(/\d+\s*[.:)-]?\s*[A-D_?]|[\s,;]+/g, '')) {
+      throw new Error('Nhập đáp án A–D hoặc dùng _ cho câu chưa có đáp án.');
+    }
+    return entries.map((entry, i) => {
+      if (Number(entry[1]) !== i + 1) throw new Error('Đánh số câu liên tiếp từ 1. Dùng _ nếu câu chưa có đáp án.');
+      return LETTER.test(entry[2]) ? entry[2] : '';
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -352,30 +390,35 @@
     for (const f of files) {
       if (/pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)) {
         const pdfjs = await loadPdfJs();
-        const doc = await pdfjs.getDocument({ data: await f.arrayBuffer() }).promise;
-        for (let p = 1; p <= doc.numPages; p++) {
-          if (out.length >= MAX_PAGES) break;
-          const page = await doc.getPage(p);
-          const base = page.getViewport({ scale: 1 });
-          const viewport = page.getViewport({ scale: PAGE_W / base.width });
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.round(viewport.width);
-          canvas.height = Math.round(viewport.height);
-          const g = canvas.getContext('2d');
-          g.fillStyle = '#fff';
-          g.fillRect(0, 0, canvas.width, canvas.height);
-          await page.render({ canvasContext: g, viewport: viewport }).promise;
-          let boxes = [];
-          try {
-            boxes = await schoolBoxes(page, viewport, pdfjs);
-          } catch (err) {
-            boxes = [];
+        const task = pdfjs.getDocument({ data: await f.arrayBuffer(), isEvalSupported: false });
+        try {
+          const doc = await task.promise;
+          if (out.length + doc.numPages > MAX_PAGES) throw new Error('Đề vượt quá ' + MAX_PAGES + ' trang. Hãy chia nhỏ tệp trước khi tải.');
+          for (let p = 1; p <= doc.numPages; p++) {
+            const page = await doc.getPage(p);
+            const base = page.getViewport({ scale: 1 });
+            const viewport = page.getViewport({ scale: PAGE_W / base.width });
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(viewport.width);
+            canvas.height = Math.round(viewport.height);
+            const g = canvas.getContext('2d');
+            g.fillStyle = '#fff';
+            g.fillRect(0, 0, canvas.width, canvas.height);
+            await page.render({ canvasContext: g, viewport: viewport }).promise;
+            let boxes = [];
+            try {
+              boxes = await schoolBoxes(page, viewport, pdfjs);
+            } catch (err) {
+              boxes = [];
+            }
+            out.push({ canvas: canvas, boxes: boxes });
+            if (onProgress) onProgress(out.length);
           }
-          out.push({ canvas: canvas, boxes: boxes });
-          if (onProgress) onProgress(out.length);
+        } finally {
+          await task.destroy();
         }
       } else if (/^image\//.test(f.type)) {
-        if (out.length >= MAX_PAGES) break;
+        if (out.length >= MAX_PAGES) throw new Error('Đề vượt quá ' + MAX_PAGES + ' trang. Hãy chia nhỏ tệp trước khi tải.');
         const bmp = await createImageBitmap(f);
         const scale = Math.min(1, PAGE_W / bmp.width);
         const canvas = document.createElement('canvas');
@@ -385,6 +428,7 @@
         g.fillStyle = '#fff';
         g.fillRect(0, 0, canvas.width, canvas.height);
         g.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+        bmp.close();
         out.push({ canvas: canvas, boxes: [] });
         if (onProgress) onProgress(out.length);
       } else {

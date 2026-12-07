@@ -102,7 +102,7 @@ async function go(page, hash, wait) {
     await nums.nth(2).fill('2');
     await nums.nth(3).fill('3');
     await T.fill('input[placeholder^="Ví dụ: ABCDA"]', '1A 2B 3B');
-    check('Đọc đáp án "1A 2B 3B" = 3 câu', /Đọc được 3 đáp án\./.test(await T.textContent('.xm-upload')));
+    check('Đọc đáp án "1A 2B 3B" = 3 câu', /3\/3 câu có đáp án/.test(await T.textContent('.xm-upload')));
     await T.screenshot({ path: path.join(SHOTS, '1-gv-tai-de.png'), fullPage: true });
     await T.click('button:has-text("Giao đề cho lớp")');
     await T.waitForTimeout(2500);
@@ -168,13 +168,13 @@ async function go(page, hash, wait) {
     await S.screenshot({ path: path.join(SHOTS, '4-hs-da-nop.png') });
     const again = await S.evaluate(async (a) => {
       try {
-        await AM.classExams.submit(a.code, a.eid, { answers: ['A', 'B', 'B'], tl: [true, true] });
-        return 'sửa được';
+        const saved = await AM.classExams.submit(a.code, a.eid, { answers: ['A', 'B', 'B'], tl: [true, true] });
+        return saved.answers.join('');
       } catch (e) {
         return 'bị chặn';
       }
     }, { code, eid });
-    check('Không sửa được bài đã nộp', again === 'bị chặn', again);
+    check('Lần gửi lại nhận đúng bài đã nộp, không thay đáp án', again === 'ABC', again);
     await S.reload();
     await S.waitForTimeout(1500);
     check('Mở lại vẫn thấy kết quả đã nộp', await S.isVisible('.xm-result'));
@@ -187,6 +187,9 @@ async function go(page, hash, wait) {
     await T.click('button:has-text("Cho làm lại")');
     await T.waitForTimeout(1200);
     check('Cho làm lại → xóa bài nộp', !db.docs.get(exKey + '/subs/' + (await S.evaluate(() => AM.auth.currentUser().uid))));
+    await S.reload();
+    await S.waitForSelector('button:has-text("Bắt đầu làm bài")');
+    check('Tải lại sau khi giáo viên mở đề → bắt đầu phiếu mới', (await S.locator('.xm-result').count()) === 0);
     await T.click('button:has-text("Xóa đề")');
     await T.waitForTimeout(1500);
     check('Xóa đề → xóa cả trang, đáp án', ![...db.docs.keys()].some((k) => k.startsWith(exKey)));
@@ -197,6 +200,22 @@ async function go(page, hash, wait) {
     check('Danh sách không có "THCS" / "Trường"', !/THCS|Trường|TRƯỜNG|PTDTNT/.test(listText));
     await S.setViewportSize({ width: 390, height: 844 });
     await go(T, '#/exams', 1200);
+    const partial = await T.evaluate(async (classCode) => {
+      const bank = AM.classExams;
+      const ans = bank.parseKey('1A 2_ 3B');
+      const meta = { title: 'Đề có đáp án một phần', type: 'KT', grade: 8, time: 45, nTn: 3, nTl: 0, tnPoints: 6 };
+      const canvas = document.createElement('canvas');
+      const page = { src: canvas.toDataURL('image/webp'), w: canvas.width, h: canvas.height };
+      const id = await bank.create(classCode, meta, [page], ans);
+      const grade = bank.grade(meta, ['A', '', 'B'], await bank.key(classCode, id));
+      let rejectsGap = false;
+      try { bank.parseKey('1A 3B'); } catch (err) { rejectsGap = true; }
+      return { id, grade, rejectsGap };
+    }, code);
+    check('Đáp án thiếu một câu vẫn chấm 2/2 câu có khóa, chưa quy đổi điểm', partial.grade.correct === 2 && partial.grade.keyed === 2 && partial.grade.score === null);
+    check('Từ chối dãy đánh số bỏ qua một câu', partial.rejectsGap);
+    await T.evaluate((c) => AM.classroom.deleteClass(c), code);
+    check('Xóa lớp dọn lớp, thành viên, đề và trang', ![...db.docs.keys()].some((k) => k === 'classes/' + code || k.startsWith('classes/' + code + '/')));
   } finally {
     await browser.close();
     await close();

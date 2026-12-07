@@ -173,6 +173,11 @@
    */
   async function deleteClass(code) {
     requireReady();
+    // Check permissions on the exams collection before starting a deletion.
+    await AM.classExams.list(code);
+    await classDoc(code).update({ deleting: true });
+    const exams = await AM.classExams.list(code);
+    for (const exam of exams) await AM.classExams.remove(code, exam.id);
     const members = await membersCol(code).get();
     await Promise.all(members.docs.map((d) => d.ref.delete()));
     await classDoc(code).delete();
@@ -222,6 +227,7 @@
     if (!snap.exists) return null;
 
     const d = snap.data() || {};
+    if (d.deleting === true) return null;
     return {
       code: code,
       name: d.name || '(chưa đặt tên)',
@@ -241,28 +247,22 @@
     requireReady();
     const user = AM.auth.currentUser();
     if (!user) throw new Error('Bạn cần đăng nhập.');
-    if (AM.auth.isTeacher()) throw new Error('Tài khoản giáo viên không tham gia lớp với vai trò học sinh.');
+    if (!AM.auth.isStudent()) throw new Error('Chỉ tài khoản học sinh mới có thể tham gia lớp.');
 
     const found = await findClass(rawCode);
     if (!found) throw new Error('Không tìm thấy lớp với mã này. Kiểm tra lại mã với giáo viên.');
 
     const previous = AM.auth.classCode();
-    if (previous && previous !== found.code) {
-      try {
-        await memberDoc(previous, user.uid).delete();
-      } catch (err) {
-        // Already gone, or the class was deleted — either way, carry on.
-      }
-    }
-
-    await memberDoc(found.code, user.uid).set({
+    const batch = fb.db().batch();
+    if (previous && previous !== found.code) batch.delete(memberDoc(previous, user.uid));
+    batch.set(memberDoc(found.code, user.uid), {
       uid: user.uid,
       displayName: AM.auth.displayName(),
       email: user.email || '',
       joinedAt: fb.serverTimestamp(),
     }, { merge: true });
 
-    await AM.auth.setClassCode(found.code, found.name);
+    await AM.auth.setClassCode(found.code, found.name, batch);
 
     // Publish current progress immediately, so the teacher sees a real row
     // rather than a blank one. `pushSummary()` rather than `flush()`: flush
@@ -283,12 +283,9 @@
     const code = AM.auth.classCode();
     if (!user || !code) return;
 
-    try {
-      await memberDoc(code, user.uid).delete();
-    } catch (err) {
-      // The teacher may have removed the row (or the class) already.
-    }
-    await AM.auth.setClassCode(null, null);
+    const batch = fb.db().batch();
+    batch.delete(memberDoc(code, user.uid));
+    await AM.auth.setClassCode(null, null, batch);
   }
 
   /**

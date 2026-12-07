@@ -109,7 +109,6 @@
     if (AM.auth.isSignedIn()) {
       splash('Đang tải dữ liệu học tập…', 'Sắp xong.');
       await AM.sync.pull(AM.auth.currentUser().uid);
-      AM.sync.start(AM.auth.currentUser().uid);
     }
 
     /**
@@ -130,7 +129,7 @@
           // as "nothing happened" and invites a second click.
           splash('Đang tải dữ liệu học tập…', 'Sắp xong.');
           await AM.sync.pull(state.user.uid);
-          AM.sync.start(state.user.uid);
+          if (syncedUid !== state.user.uid) return;
         }
       } else {
         syncedUid = null;

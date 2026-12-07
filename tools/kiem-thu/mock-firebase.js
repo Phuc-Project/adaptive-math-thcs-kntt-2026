@@ -195,7 +195,18 @@
     q.doc = (id) => docRef(path + '/' + (id || Math.random().toString(36).slice(2)));
     return q;
   }
-  const db = { collection: (name) => colRef(name) };
+  const db = {
+    collection: (name) => colRef(name),
+    batch() {
+      const writes = [];
+      return {
+        set(ref, data, opts) { writes.push({ op: 'set', path: ref.path, data: enc(data), merge: !!(opts && opts.merge) }); },
+        update(ref, data) { writes.push({ op: 'update', path: ref.path, data: enc(data) }); },
+        delete(ref) { writes.push({ op: 'delete', path: ref.path }); },
+        commit() { return run('batch', { writes }); },
+      };
+    },
+  };
 
   const apps = [];
   window.firebase = {
