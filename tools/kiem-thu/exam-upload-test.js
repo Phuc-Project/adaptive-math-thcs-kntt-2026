@@ -66,11 +66,30 @@ async function go(page, hash, wait) {
     const code = await T.evaluate(async () => (await AM.classroom.createClass('Toán 8A')).code);
     check('Tạo lớp', !!code, code);
     check('Thanh điều hướng giáo viên có "Giao đề thi"', await T.isVisible('.sidebar >> text=Giao đề thi'));
-    await go(T, '#/exams');
+    await go(T, '#/exams?cls=BADCLS&new=1');
+    await T.waitForSelector('text=Lớp trong liên kết đã bị xóa hoặc không thuộc tài khoản của bạn.');
+    check('Mã lớp sai không mở nhầm phiếu giao đề lớp khác', await T.locator('.xm-upload').count() === 0);
+    await go(T, '#/teacher?class=' + code);
+    await T.click('a:has-text("Giao đề cho lớp")');
+    await T.waitForSelector('.xm-upload');
+    check('Từ trang lớp mở đúng lớp để giao đề', T.url().endsWith('#/exams?cls=' + code));
     check('Lớp chưa có đề → mở sẵn form tải đề', await T.isVisible('text=Tải đề lên cho lớp'));
     await T.setInputFiles('input[type=file]', PDF);
     await T.waitForSelector('.xm-thumb', { timeout: 15000 });
     check('PDF dựng thành 2 trang xem trước', (await T.locator('.xm-thumb').count()) === 2);
+    await T.evaluate(() => {
+      const read = AM.classExams.readFiles;
+      AM.classExams.readFiles = async (...args) => {
+        AM.classExams.readFiles = read;
+        await new Promise((resolve) => { window.releaseTestPdf = resolve; });
+        return read(...args);
+      };
+    });
+    await T.setInputFiles('input[type=file]', PDF);
+    check('Tệp thay thế đang đọc: ẩn trang cũ và khóa nút giao đề',
+      (await T.locator('.xm-thumb').count()) === 0 && await T.locator('button:has-text("Giao đề cho lớp")').isDisabled());
+    await T.evaluate(() => window.releaseTestPdf());
+    await T.waitForSelector('.xm-thumb', { timeout: 15000 });
     const coveredText = await T.textContent('.xm-thumbs');
     check('Tự che tên trường / phòng GD ở trang 1', /đã che [2-9] chỗ/.test(coveredText), coveredText);
     // Trang 1 sau khi che: vùng dòng "TRƯỜNG THCS KIỂM THỬ" phải trắng.
@@ -183,6 +202,18 @@ async function go(page, hash, wait) {
     await go(T, '#/exams?cls=' + code + '&id=' + eid, 1500);
     check('Bảng nộp bài có học sinh', await T.isVisible('.xm-table >> text=Lê Minh'));
     check('Điểm tính lại từ đáp án: 2/3, 2 điểm', /2\/3/.test(await T.textContent('.xm-table tbody')));
+    await T.click('button:has-text("Xem phiếu và chấm")');
+    await T.getByText('Xem lựa chọn trắc nghiệm theo câu', { exact: true }).click();
+    check('Giáo viên thấy lựa chọn và đáp án theo câu', await T.isVisible('text=Câu 3 · C · Đáp án B'));
+    await T.getByLabel('Điểm tự luận trên 7').fill('5.5');
+    await T.getByLabel('Nhận xét tự luận').fill('Cần ghi rõ bước biến đổi.');
+    await T.click('button:has-text("Lưu điểm và nhận xét")');
+    await T.waitForSelector('.xm-table >> text=7,5/10');
+    check('Bảng giáo viên hiện riêng điểm tự luận và tổng điểm', await T.isVisible('.xm-table >> text=5,5/7'));
+    await S.reload();
+    await S.waitForSelector('.xm-assessment');
+    const assessment = await S.textContent('.xm-assessment');
+    check('Học sinh thấy điểm, tổng điểm và nhận xét của giáo viên', /5,5\/7/.test(assessment) && /7,5\/10/.test(assessment) && /bước biến đổi/.test(assessment));
     await T.screenshot({ path: path.join(SHOTS, '5-gv-bang-diem.png'), fullPage: true });
     await T.click('button:has-text("Cho làm lại")');
     await T.waitForTimeout(1200);

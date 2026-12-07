@@ -457,6 +457,7 @@
                 : el('div', {}, 'Trắc nghiệm: ', el('strong', {}, answered + '/' + model.tn.length), ' câu đã tô · ', model.noKeyNote || 'đề chưa có đáp án')
               : null,
             model.tl.length ? el('div', {}, 'Tự luận: làm được ', el('strong', {}, tlDone + '/' + model.tl.length), ' câu (tự đánh giá)') : null,
+            model.assessmentView ? model.assessmentView(st.draft) : null,
             !score && model.tl.length && !model.noScoreNote ? el('div', { class: 'muted-sm' }, 'Đề không ghi điểm từng câu nên chưa quy ra thang 10.') : null,
             model.noScoreNote ? el('div', { class: 'muted-sm' }, model.noScoreNote) : null,
             model.sol.length ? el('div', { class: 'muted-sm' }, 'Đáp án – hướng dẫn chấm ở cuối tờ đề.') : null,
@@ -630,6 +631,7 @@
   }
 
   function classModel(code, ex, pages, sub, answer) {
+    let assessment = sub ? sub.assessment : null;
     const tn = [];
     for (let i = 0; i < ex.nTn; i++) tn.push({ id: 'q' + (i + 1), n: 'Câu ' + (i + 1), ans: answer.key[i] || null, p: 'tn' });
     const tl = [];
@@ -663,7 +665,19 @@
         const r = AM.classExams.grade(ex, tn.map((q) => draft.a[q.id] || ''), tn.map((q) => q.ans || ''));
         return r.score === null ? null : { value: r.score, of: ex.tnPoints, label: 'phần trắc nghiệm' };
       },
-      noScoreNote: ex.nTl ? 'Phần tự luận dùng để tự đánh giá.' : null,
+      noScoreNote: ex.nTl ? 'Em gửi bài tự luận cho giáo viên theo hướng dẫn của lớp.' : null,
+      assessmentView: ex.nTl ? function (draft) {
+        if (!assessment || (assessment.points === null && !assessment.feedback)) {
+          return el('p', { class: 'muted-sm' }, 'Chưa có điểm hoặc nhận xét tự luận từ giáo viên.');
+        }
+        const objective = AM.classExams.grade(ex, tn.map((q) => draft.a[q.id] || ''), tn.map((q) => q.ans || ''));
+        const total = AM.classExams.totalGrade(ex, objective, assessment);
+        return el('div', { class: 'stack-sm xm-assessment' },
+          Number.isFinite(assessment.points) ? el('div', {}, 'Điểm tự luận của giáo viên ', el('strong', {}, fmtNum(assessment.points) + '/' + fmtNum(ex.tlPoints))) : null,
+          total && ex.nTn ? el('div', {}, 'Tổng điểm ', el('strong', {}, fmtNum(total.value) + '/' + fmtNum(total.of))) : null,
+          assessment.feedback ? el('p', {}, 'Nhận xét của giáo viên: ', assessment.feedback) : null,
+        );
+      } : null,
       body: function () {
         return pages.map((p, i) => el('div', { class: 'xm-page', 'data-page': i + 1 }, pageImg(p.src, p.w, p.h, 'Trang ' + (i + 1))));
       },
@@ -676,6 +690,7 @@
         });
         // Đã có bài nộp → được đọc đáp án.
         const result = await classAnswerKey(code, ex);
+        assessment = saved.assessment || null;
         tn.forEach((q, i) => (q.ans = result.key[i] || null));
         return { draft: draftFromSubmission(saved), error: result.error };
       },
@@ -900,11 +915,14 @@
       nTl: 0,
       key: '',
       tnPoints: '',
+      tlPoints: '',
       hideSchool: true,
       topCover: 0,
       status: '',
       error: null,
       busy: false,
+      reading: false,
+      suggestedTitle: '',
     };
     const node = el('section', { class: 'card stack-sm xm-upload' });
     const previewSlot = el('div', {});
@@ -919,7 +937,7 @@
         type: 'number',
         min: min,
         max: max,
-        step: key === 'tnPoints' ? 'any' : 1,
+        step: key === 'tnPoints' || key === 'tlPoints' ? 'any' : 1,
         value: f[key],
         oninput: (e) => {
           f[key] = e.target.value === '' ? '' : Number(e.target.value);
@@ -1000,7 +1018,9 @@
 
     async function pickFiles(e) {
       const files = Array.from(e.target.files || []);
-      if (!files.length) return;
+      if (!files.length || f.busy || f.reading) return;
+      f.reading = true;
+      f.pages = [];
       f.error = null;
       f.status = 'Đang đọc tệp…';
       render();
@@ -1010,18 +1030,22 @@
           const s = U.qs('.xm-up-status', node);
           if (s) s.textContent = f.status;
         });
-        if (!f.title) f.title = files[0].name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ');
+        if (!f.title || f.title === f.suggestedTitle) {
+          f.suggestedTitle = files[0].name.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ');
+          f.title = f.suggestedTitle;
+        }
         f.status = f.pages.length + ' trang' + (f.pages.length >= AM.classExams.MAX_PAGES ? ' (tối đa ' + AM.classExams.MAX_PAGES + ')' : '');
       } catch (err) {
-        f.pages = [];
         f.error = err;
         f.status = '';
+      } finally {
+        f.reading = false;
+        render();
       }
-      render();
     }
 
     async function save() {
-      if (f.busy) return;
+      if (f.busy || f.reading) return;
       f.error = null;
       try {
         const ans = AM.classExams.parseKey(f.key);
@@ -1042,6 +1066,7 @@
             nTn: Number(f.nTn) || 0,
             nTl: Number(f.nTl) || 0,
             tnPoints: f.tnPoints === '' ? null : Number(f.tnPoints),
+            tlPoints: f.tlPoints === '' ? null : Number(f.tlPoints),
           },
           imgs,
           ans,
@@ -1070,7 +1095,7 @@
         el(
           'div',
           { class: 'row' },
-          el('input', { class: 'field', type: 'file', accept: 'application/pdf,.pdf,image/*', multiple: true, onchange: pickFiles, disabled: f.busy || null, 'aria-label': 'Chọn tệp đề' }),
+          el('input', { class: 'field', type: 'file', accept: 'application/pdf,.pdf,image/*', multiple: true, onchange: pickFiles, disabled: f.busy || f.reading || null, 'aria-label': 'Chọn tệp đề' }),
           el('span', { class: 'muted-sm xm-up-status' }, f.status),
         ),
         previewSlot,
@@ -1089,8 +1114,9 @@
           field('Khối', el('select', { class: 'field', onchange: (e) => (f.grade = Number(e.target.value)) }, [6, 7, 8, 9].map((g) => el('option', { value: g, selected: f.grade === g || null }, C.GRADE_LABELS[g])))),
           field('Thời gian (phút)', numInput('time', 5, 240)),
           field('Số câu trắc nghiệm', numInput('nTn', 0, 80)),
-          field('Số câu tự luận', numInput('nTl', 0, 30), 'Học sinh tự đánh giá; bạn xem trong bảng nộp bài.'),
-          field('Điểm phần trắc nghiệm', numInput('tnPoints', 0, 10), 'Ví dụ 3 (nếu TN 3 điểm). Bỏ trống: chỉ đếm câu đúng.'),
+          field('Số câu tự luận', numInput('nTl', 0, 30), 'Học sinh tự đánh giá và gửi bài tự luận theo hướng dẫn của lớp để giáo viên chấm.'),
+          field('Điểm tối đa trắc nghiệm', numInput('tnPoints', 0, 10), 'Bỏ trống để chỉ đếm câu đúng.'),
+          field('Điểm tối đa tự luận', numInput('tlPoints', 0, 10), 'Có thể nhập theo thang điểm của đề. Bỏ trống để dùng phần điểm còn lại của thang 10 khi đã có điểm trắc nghiệm, hoặc 10 điểm với đề thuần tự luận.'),
         ),
         field(
           'Đáp án trắc nghiệm',
@@ -1109,7 +1135,7 @@
         el(
           'div',
           { class: 'row' },
-          el('button', { class: 'btn btn-primary', type: 'button', disabled: f.busy || null, onclick: save }, U.icon('send'), f.busy ? 'Đang giao đề…' : 'Giao đề cho lớp'),
+          el('button', { class: 'btn btn-primary', type: 'button', disabled: f.busy || f.reading || null, onclick: save }, U.icon('send'), f.busy ? 'Đang giao đề…' : 'Giao đề cho lớp'),
         ),
       );
       renderKeyHint();
@@ -1132,17 +1158,89 @@
           AM.classExams.key(code, id),
           AM.classExams.submissions(code, id),
         ]);
+        const actionStatus = el('div', { role: 'status' });
+        const review = el('div', {});
+        let mutating = false;
+
+        async function runAction(action) {
+          if (mutating) return;
+          mutating = true;
+          U.mount(actionStatus, null);
+          try {
+            await action();
+          } catch (err) {
+            U.mount(actionStatus, errorBox(err));
+          } finally {
+            mutating = false;
+          }
+        }
 
         async function reset(s) {
+          if (mutating || ex.deleting) return;
           if (!window.confirm('Cho ' + s.name + ' làm lại? Bài nộp hiện tại sẽ bị xóa.')) return;
-          await AM.classExams.resetSubmission(code, id, s.uid);
-          teacherExamDetail(container, code, id, classes);
+          await runAction(async function () {
+            await AM.classExams.resetSubmission(code, id, s.uid);
+            teacherExamDetail(container, code, id, classes);
+          });
         }
 
         async function del() {
+          if (mutating) return;
           if (!window.confirm('Xóa đề "' + ex.title + '" và toàn bộ bài nộp?')) return;
-          await AM.classExams.remove(code, id);
-          window.location.hash = '#/exams?cls=' + code;
+          await runAction(async function () {
+            await AM.classExams.remove(code, id);
+            window.location.hash = '#/exams?cls=' + code;
+          });
+        }
+
+        function showReview(s) {
+          if (mutating) return;
+          U.mount(actionStatus, null);
+          const existing = s.assessment || {};
+          const points = el('input', {
+            class: 'field', type: 'number', min: 0, max: ex.tlPoints, step: 'any', value: existing.points ?? '',
+          });
+          const note = el('textarea', { class: 'field', maxlength: 1000, rows: 3 }, existing.feedback || '');
+          const status = el('div', { role: 'status' });
+          const save = el('button', { class: 'btn btn-primary btn-sm', type: 'submit' }, 'Lưu điểm và nhận xét');
+          const details = Array.from({ length: ex.nTn }, (_, i) => {
+            const chosen = s.answers[i] || 'Bỏ trống';
+            return el('li', {}, 'Câu ' + (i + 1) + ' · ' + chosen + (ans[i] ? ' · Đáp án ' + ans[i] : ' · Chưa có đáp án'));
+          });
+          const form = el('form', { class: 'stack-sm', onsubmit: async function (event) {
+            event.preventDefault();
+            if (mutating) return;
+            save.disabled = true;
+            mutating = true;
+            U.mount(status, null);
+            try {
+              if (!points.validity.valid) throw new Error('Điểm tự luận phải nằm trong thang điểm của đề.');
+              const value = ex.tlPoints === null || points.value === '' ? null : points.valueAsNumber;
+              await AM.classExams.assess(code, ex, s, value, note.value);
+              teacherExamDetail(container, code, id, classes);
+            } catch (err) {
+              U.mount(status, errorBox(err));
+            } finally {
+              save.disabled = false;
+              mutating = false;
+            }
+          } },
+            ex.tlPoints === null
+              ? el('p', { class: 'muted-sm' }, 'Đề chưa có thang điểm tự luận. Bạn có thể ghi nhận xét.')
+              : el('label', { class: 'xm-field' }, 'Điểm tự luận trên ' + fmtNum(ex.tlPoints), points),
+            el('label', { class: 'xm-field' }, 'Nhận xét tự luận', note),
+            status,
+            el('div', {}, save),
+          );
+          U.mount(review, el('section', { class: 'card stack-sm' },
+            el('div', { class: 'row' },
+              el('h2', { class: 'card-title grow' }, 'Phiếu trả lời của ' + s.name),
+              el('button', { class: 'btn btn-outline btn-sm', type: 'button', onclick: () => U.mount(review, null) }, 'Đóng phiếu'),
+            ),
+            details.length ? el('details', {}, el('summary', {}, 'Xem lựa chọn trắc nghiệm theo câu'), el('ul', {}, details)) : null,
+            ex.nTl && !ex.deleting ? form : null,
+          ));
+          review.scrollIntoView({ block: 'nearest' });
         }
 
         const rows = subs
@@ -1150,6 +1248,8 @@
           .map(function (s) {
             const r = AM.classExams.grade(ex, s.answers, ans);
             const tlOk = s.tl.filter((v) => v === true).length;
+            const essay = s.assessment && s.assessment.points;
+            const total = AM.classExams.totalGrade(ex, r, s.assessment);
             return el(
               'tr',
               {},
@@ -1159,7 +1259,12 @@
               el('td', {}, ex.nTn ? (r.keyed ? r.correct + '/' + r.keyed : s.answers.filter(Boolean).length + ' câu đã tô') : '—'),
               el('td', {}, r.score !== null ? fmtNum(r.score) : '—'),
               el('td', {}, ex.nTl ? tlOk + '/' + ex.nTl : '—'),
-              el('td', {}, el('button', { class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => reset(s) }, U.icon('restart_alt'), 'Cho làm lại')),
+              el('td', {}, Number.isFinite(essay) ? fmtNum(essay) + '/' + fmtNum(ex.tlPoints) : '—'),
+              el('td', {}, total ? fmtNum(total.value) + '/' + fmtNum(total.of) : '—'),
+              el('td', {},
+                el('button', { class: 'btn btn-outline btn-sm', type: 'button', onclick: () => showReview(s) }, ex.nTl && !ex.deleting ? 'Xem phiếu và chấm' : 'Xem phiếu'),
+                el('button', { class: 'btn btn-ghost btn-sm', type: 'button', disabled: ex.deleting || null, onclick: () => reset(s) }, U.icon('restart_alt'), 'Cho làm lại'),
+              ),
             );
           });
 
@@ -1184,8 +1289,10 @@
                   el('span', {}, U.icon('description'), ex.pages + ' trang'),
                 ),
               ),
-              el('button', { class: 'btn btn-danger btn-sm', type: 'button', onclick: del }, U.icon('delete'), 'Xóa đề'),
+              el('button', { class: 'btn btn-danger btn-sm', type: 'button', onclick: del }, U.icon('delete'), ex.deleting ? 'Tiếp tục xóa đề' : 'Xóa đề'),
             ),
+            actionStatus,
+            pages.length !== ex.pages ? ui.banner('error', 'Đề chưa đủ trang hoặc đang được xóa.') : null,
             el(
               'section',
               { class: 'card stack-sm' },
@@ -1198,12 +1305,13 @@
                     el(
                       'table',
                       { class: 'roster xm-table' },
-                      el('thead', {}, el('tr', {}, ['Học sinh', 'Nộp lúc', 'Thời gian', 'Trắc nghiệm đúng', 'Điểm TN', 'Tự luận (tự đánh giá)', ''].map((h) => el('th', {}, h)))),
+                      el('thead', {}, el('tr', {}, ['Học sinh', 'Nộp lúc', 'Thời gian', 'Trắc nghiệm đúng', 'Điểm TN', 'Tự luận tự đánh giá', 'Điểm tự luận', 'Tổng điểm', 'Thao tác'].map((h) => el('th', {}, h)))),
                       el('tbody', {}, rows),
                     ),
                   )
                 : el('p', { class: 'muted' }, 'Chưa có học sinh nào nộp bài.'),
             ),
+            review,
             el(
               'div',
               { class: 'xm-viewer' },
@@ -1243,7 +1351,15 @@
         );
         return;
       }
-      const code = classes.some((c) => c.code === params.cls) ? params.cls : classes[0].code;
+      const selected = params.cls ? classes.find((c) => c.code === params.cls) : classes[0];
+      if (!selected) {
+        U.mount(container, ui.page({ title: 'Kho đề thi', activeRoute: '#/exams' },
+          ui.banner('error', 'Lớp trong liên kết đã bị xóa hoặc không thuộc tài khoản của bạn.'),
+          el('a', { class: 'btn btn-outline', href: '#/exams' }, 'Chọn lớp để giao đề'),
+        ));
+        return;
+      }
+      const code = selected.code;
       if (params.id) {
         teacherExamDetail(container, code, params.id, classes);
         return;

@@ -54,6 +54,7 @@
       nTn: d.nTn || 0,
       nTl: d.nTl || 0,
       tnPoints: typeof d.tnPoints === 'number' ? d.tnPoints : null,
+      tlPoints: essayMax(d),
       pages: d.pages || 0,
       hasKey: !!d.hasKey,
       deleting: d.deleting === true,
@@ -119,6 +120,8 @@
       tl: Array.isArray(d.tl) ? d.tl : [],
       startedAt: d.startedAt || null,
       submittedAt: d.submittedAt || (recordedAt ? recordedAt.getTime() : null),
+      submissionVersion: Number.isInteger(d.submittedAt) ? d.submittedAt : null,
+      assessment: d.assessment || null,
     };
   }
 
@@ -157,7 +160,7 @@
     const user = AM.auth.currentUser();
     if (!user) throw new Error('Bạn cần đăng nhập.');
     const title = meta.title.trim();
-    const { nTn, nTl, time, tnPoints } = meta;
+    const { nTn, nTl, time, tnPoints, tlPoints } = meta;
     if (!title || title.length > 200) throw new Error('Tên đề cần từ 1 đến 200 ký tự.');
     if (!EXAM_TYPES.includes(meta.type) || ![6, 7, 8, 9].includes(meta.grade)) throw new Error('Loại đề hoặc khối lớp không hợp lệ.');
     if (!Number.isInteger(time) || time < 5 || time > 240) throw new Error('Thời gian làm bài phải là số nguyên từ 5 đến 240 phút.');
@@ -166,6 +169,9 @@
     }
     if (tnPoints != null && (!Number.isFinite(tnPoints) || tnPoints < 0 || tnPoints > 10 || !nTn)) {
       throw new Error('Điểm phần trắc nghiệm phải từ 0 đến 10 và đề phải có câu trắc nghiệm.');
+    }
+    if (tlPoints != null && (!nTl || !Number.isFinite(tlPoints) || tlPoints <= 0 || (tnPoints ?? 0) + tlPoints > 10)) {
+      throw new Error('Điểm tối đa tự luận phải lớn hơn 0, đề phải có câu tự luận và tổng điểm hai phần phải nằm trong thang 10.');
     }
     if (!pageImgs.length || pageImgs.length > MAX_PAGES || pageImgs.some((p) => p.src.length > MAX_BYTES)) {
       throw new Error('Đề cần từ 1 đến ' + MAX_PAGES + ' trang và mỗi trang phải vừa giới hạn dung lượng.');
@@ -184,6 +190,7 @@
       nTn: meta.nTn,
       nTl: meta.nTl,
       tnPoints: tnPoints ?? null,
+      tlPoints: tlPoints ?? null,
       pages: pageImgs.length,
       hasKey: hasKey,
       teacherId: user.uid,
@@ -203,6 +210,37 @@
     requireReady();
     const snap = await examDoc(code, id).collection('subs').get();
     return snap.docs.map(submissionFromDoc);
+  }
+
+  function essayMax(exam) {
+    if (!(exam.nTl > 0)) return null;
+    if (Number.isFinite(exam.tlPoints) && exam.tlPoints > 0) return exam.tlPoints;
+    if (!exam.nTn) return 10;
+    return Number.isFinite(exam.tnPoints) && exam.tnPoints >= 0 && exam.tnPoints < 10
+      ? Math.round((10 - exam.tnPoints) * 1e9) / 1e9 : null;
+  }
+
+  async function assess(code, exam, submission, points, feedback) {
+    requireReady();
+    if (!(exam.nTl > 0) || exam.deleting) throw new Error('Đề này không có phần tự luận đang mở để chấm.');
+    const limit = essayMax(exam);
+    const note = String(feedback || '').trim();
+    if (points !== null && (!Number.isFinite(points) || limit === null || points < 0 || points > limit)) {
+      throw new Error(limit === null ? 'Đề chưa có thang điểm tự luận.' : 'Điểm tự luận phải từ 0 đến ' + limit + '.');
+    }
+    if (note.length > 1000) throw new Error('Nhận xét tối đa 1.000 ký tự.');
+    const assessment = { points: points, feedback: note, forSubmission: submission.submissionVersion, at: fb.serverTimestamp() };
+    await examDoc(code, exam.id).collection('subs').doc(submission.uid).update({ assessment: assessment });
+  }
+
+  function totalGrade(exam, objective, assessment) {
+    if (!assessment || !Number.isFinite(assessment.points)) return null;
+    if (exam.nTn && !Number.isFinite(objective.score)) return null;
+    const limit = essayMax(exam);
+    if (limit === null) return null;
+    const earned = (exam.nTn ? objective.score : 0) + assessment.points;
+    const possible = (exam.nTn ? exam.tnPoints : 0) + limit;
+    return { value: Math.round(earned * 100) / 100, of: Math.round(possible * 100) / 100 };
   }
 
   /** Cho học sinh làm lại: xóa bài nộp. */
@@ -470,6 +508,9 @@
     submit: submit,
     create: create,
     submissions: submissions,
+    assess: assess,
+    essayMax: essayMax,
+    totalGrade: totalGrade,
     resetSubmission: resetSubmission,
     remove: remove,
     grade: grade,

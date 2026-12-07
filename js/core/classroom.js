@@ -197,20 +197,22 @@
   }
 
   /** Teacher's reply to a help request; clears the pending flag. */
-  async function answerHelp(code, uid, reply) {
+  async function answerHelp(code, uid, reply, expected) {
     requireReady();
-    // The student may have withdrawn the question meanwhile; a dotted update
-    // would then recreate `help` with a reply and no message.
-    const snap = await memberDoc(code, uid).get();
-    const current = snap.exists ? (snap.data() || {}).help : null;
-    if (!current || !current.message) {
-      throw new Error('Học sinh đã rút lại yêu cầu này. Tải lại danh sách để cập nhật.');
+    const ref = memberDoc(code, uid);
+    const current = expected || ((await ref.get({ source: 'server' })).data() || {}).help;
+    const changed = Object.assign(new Error('Yêu cầu hỗ trợ đã thay đổi. Hãy mở lại câu hỏi trước khi trả lời.'), { code: 'help-changed' });
+    if (!current || current.status !== 'pending' || !current.message) throw changed;
+    const message = String(reply || '').trim();
+    if (!message || message.length > 1000) throw new Error('Phản hồi cần từ 1 đến 1.000 ký tự.');
+    try {
+      // The full map carries the question seen by the teacher. Rules ensure
+      // the student has neither withdrawn nor replaced it before the write.
+      await ref.update({ help: Object.assign({}, current, { reply: message, status: 'answered', answeredAt: Date.now() }) });
+    } catch (err) {
+      if (err.code === 'permission-denied' || isNotFound(err)) throw changed;
+      throw err;
     }
-    await memberDoc(code, uid).update({
-      'help.reply': String(reply || '').trim(),
-      'help.status': 'answered',
-      'help.answeredAt': Date.now(),
-    });
   }
 
   // ---------------------------------------------------------------------------
@@ -334,7 +336,7 @@
     if (!user || !code) throw new Error('Bạn chưa tham gia lớp nào.');
 
     const text = String(message || '').trim();
-    if (!text) throw new Error('Bạn chưa nhập nội dung cần hỗ trợ.');
+    if (!text || text.length > 1000) throw new Error('Nội dung hỗ trợ cần từ 1 đến 1.000 ký tự.');
 
     // `update`, not `set(merge)`: a merge on a missing row would silently
     // re-enrol a student the teacher has removed from the class.

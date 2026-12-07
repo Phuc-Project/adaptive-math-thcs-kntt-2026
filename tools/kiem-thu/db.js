@@ -128,6 +128,20 @@ function createDb(opts) {
             && (after.startedAt === null || Number.isInteger(after.startedAt))
             && Number.isInteger(after.submittedAt) && typeof after.at?.__ts === 'number';
         }
+        if (op === 'update') {
+          if (!owns || !classIsActive(code) || !active || exam.nTl <= 0 || !before || !after.assessment) return false;
+          if (!affectedKeys(before, after).every((k) => k === 'assessment')) return false;
+          const assessment = after.assessment;
+          const max = Number.isFinite(exam.tlPoints) && exam.tlPoints > 0 ? exam.tlPoints
+            : exam.nTn === 0 ? 10 : Number.isFinite(exam.tnPoints) && exam.tnPoints >= 0 && exam.tnPoints < 10 ? 10 - exam.tnPoints : null;
+          return Object.keys(assessment).every((k) => ['points', 'feedback', 'forSubmission', 'at'].includes(k))
+            && assessment.forSubmission === (before.submittedAt ?? null)
+            && typeof assessment.at?.__ts === 'number'
+            && typeof assessment.feedback === 'string' && assessment.feedback.length <= 1000
+            && (assessment.points === null || (max !== null && max <= 10 && (exam.tnPoints ?? 0) + max <= 10 + 1e-9
+              && Number.isFinite(assessment.points)
+              && assessment.points >= 0 && assessment.points <= max + 1e-9));
+        }
         if (op === 'delete') return owns;
         return false;
       }
@@ -148,10 +162,18 @@ function createDb(opts) {
             uid === id &&
             after.uid === before.uid &&
             (!('help' in after) ||
-              after.help.status === 'pending' ||
+              (after.help?.status === 'pending' && typeof after.help.message === 'string'
+                && after.help.message.length > 0 && after.help.message.length <= 1000
+                && Number.isInteger(after.help.askedAt) && after.help.reply === ''
+                && Object.keys(after.help).every((k) => ['status', 'message', 'askedAt', 'reply'].includes(k))) ||
               ('help' in before && deq(after.help, before.help)));
         }
-        const teacherOk = ownsClass(uid, code) && affectedKeys(before, after).every((k) => k === 'help');
+        const teacherOk = ownsClass(uid, code) && classIsActive(code)
+          && affectedKeys(before, after).every((k) => k === 'help')
+          && (!('help' in after) || (before.help?.status === 'pending' && after.help?.status === 'answered'
+            && affectedKeys(before.help, after.help).every((k) => ['reply', 'status', 'answeredAt'].includes(k))
+            && Number.isInteger(after.help.answeredAt) && typeof after.help.reply === 'string'
+            && after.help.reply.length > 0 && after.help.reply.length <= 1000));
         return (classIsActive(code) && selfOk) || teacherOk;
       }
       if (op === 'delete') return uid === id || ownsClass(uid, code);

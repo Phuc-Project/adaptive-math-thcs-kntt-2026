@@ -167,6 +167,7 @@
   // ===========================================================================
 
   function classDetailScreen(container, code) {
+    let active = true;
     const state = {
       loading: true,
       error: null,
@@ -174,7 +175,9 @@
       members: [],
       sortBy: 'name',
       replyFor: null, // uid whose reply box is open
+      replyQuestion: null,
       replyText: '',
+      replyBusy: false,
     };
 
     async function load() {
@@ -198,6 +201,7 @@
       } catch (err) {
         state.error = AM.fb.describeError(err);
       }
+      if (!active) return;
       state.loading = false;
       render();
       startWatch();
@@ -208,7 +212,7 @@
     function startWatch() {
       if (unwatch) unwatch();
       unwatch = null;
-      if (!state.cls) return;
+      if (!active || !state.cls) return;
       unwatch = room.watchMembers(code, function (members) {
         if (JSON.stringify(members) === JSON.stringify(state.members)) return;
         state.members = members;
@@ -257,18 +261,29 @@
 
     async function sendReply(m) {
       const text = state.replyText.trim();
-      if (!text) return;
+      if (!text || state.replyBusy) return;
+      state.replyBusy = true;
+      const question = state.replyQuestion;
       try {
-        await room.answerHelp(code, m.uid, text);
+        await room.answerHelp(code, m.uid, text, question);
         const target = state.members.find((x) => x.uid === m.uid);
-        if (target && target.help) {
+        if (target?.help && target.help.askedAt === question.askedAt && target.help.message === question.message) {
           target.help = Object.assign({}, target.help, { status: 'answered', reply: text });
         }
         state.replyFor = null;
+        state.replyQuestion = null;
         state.replyText = '';
         render();
       } catch (err) {
         window.alert('Không gửi được phản hồi: ' + AM.fb.describeError(err));
+        if (err.code === 'help-changed') {
+          state.replyFor = null;
+          state.replyQuestion = null;
+          state.replyText = '';
+          await load();
+        }
+      } finally {
+        state.replyBusy = false;
       }
     }
 
@@ -404,12 +419,12 @@
               el('textarea', {
                 class: 'field',
                 rows: 3,
+                maxlength: 1000,
                 placeholder: 'Trả lời học sinh…',
-                value: state.replyText,
                 oninput: function (e) {
                   state.replyText = e.target.value;
                 },
-              }),
+              }, state.replyText),
               el(
                 'div',
                 { class: 'row' },
@@ -424,6 +439,7 @@
                     class: 'btn btn-ghost btn-sm',
                     onclick: function () {
                       state.replyFor = null;
+                      state.replyQuestion = null;
                       state.replyText = '';
                       render();
                     },
@@ -455,6 +471,7 @@
                   class: 'btn btn-primary btn-sm',
                   onclick: function () {
                     state.replyFor = m.uid;
+                    state.replyQuestion = m.help;
                     state.replyText = m.help.reply || '';
                     render();
                     const ta = U.qs('.help-reply textarea', container);
@@ -597,6 +614,7 @@
       const actions = [];
       if (state.cls) {
         actions.push(
+          el('a', { class: 'btn btn-outline btn-sm', href: '#/exams?cls=' + encodeURIComponent(code) }, U.icon('assignment'), 'Giao đề cho lớp'),
           el(
             'button',
             { class: 'icon-btn', title: 'Đổi tên lớp', onclick: renameClass },
@@ -638,6 +656,7 @@
     render();
     void load();
     return function cleanup() {
+      active = false;
       if (unwatch) unwatch();
       unwatch = null;
     };

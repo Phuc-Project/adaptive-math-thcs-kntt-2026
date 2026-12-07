@@ -169,6 +169,20 @@ service cloud.firestore {
     // classes/{code}/members/{uid} — roster + mirrored progress summary
     // -----------------------------------------------------------------------
     match /classes/{code}/members/{uid} {
+      function pendingHelp(help) {
+        return help is map && help.keys().hasOnly(['message', 'status', 'askedAt', 'reply'])
+          && help.status == 'pending' && help.message is string && help.message.size() > 0
+          && help.message.size() <= 1000 && help.askedAt is int && help.reply == '';
+      }
+
+      function replyingToPendingHelp() {
+        let before = resource.data.get('help', null);
+        let after = request.resource.data.get('help', null);
+        return before is map && before.status == 'pending' && after is map
+          && after.diff(before).affectedKeys().hasOnly(['reply', 'status', 'answeredAt'])
+          && after.status == 'answered' && after.answeredAt is int
+          && after.reply is string && after.reply.size() > 0 && after.reply.size() <= 1000;
+      }
 
       allow get: if isSelf(uid) || ownsClass(code);
 
@@ -198,11 +212,12 @@ service cloud.firestore {
           && classIsActive(code)
           && request.resource.data.uid == resource.data.uid
           && (!('help' in request.resource.data)
-              || request.resource.data.help.status == 'pending'
+              || pendingHelp(request.resource.data.help)
               || ('help' in resource.data
                   && request.resource.data.help == resource.data.help)))
-        || (ownsClass(code)
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['help']));
+        || (ownsClass(code) && classIsActive(code)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['help'])
+          && (!('help' in request.resource.data) || replyingToPendingHelp()));
 
       // A student may leave; a teacher may remove someone from their class.
       allow delete: if isSelf(uid) || ownsClass(code);
@@ -244,6 +259,25 @@ service cloud.firestore {
       }
 
       match /subs/{uid} {
+        function validAssessment() {
+          let exam = get(examPath()).data;
+          let assessment = request.resource.data.assessment;
+          let customMax = exam.get('tlPoints', null);
+          let tnMax = exam.get('tnPoints', null);
+          let essayMax = customMax is number && customMax > 0 ? customMax
+            : exam.nTn == 0 ? 10 : tnMax is number && tnMax >= 0 && tnMax < 10 ? 10 - tnMax : null;
+          return exam.nTl > 0
+            && assessment is map
+            && assessment.keys().hasOnly(['points', 'feedback', 'forSubmission', 'at'])
+            && assessment.feedback is string && assessment.feedback.size() <= 1000
+            && assessment.forSubmission == resource.data.get('submittedAt', null)
+            && assessment.at == request.time
+            && (assessment.points == null || (assessment.points is number
+              && essayMax is number && essayMax <= 10
+              && (!(tnMax is number) || tnMax + essayMax <= 10.000000001)
+              && assessment.points >= 0 && assessment.points <= essayMax + 0.000000001));
+        }
+
         allow get: if ownsClass(code) || (isSelf(uid) && isMember(code) && examIsActive());
         allow list: if ownsClass(code);
         allow create: if isSelf(uid) && isMember(code) && examIsActive()
@@ -259,7 +293,9 @@ service cloud.firestore {
           && (request.resource.data.startedAt == null || request.resource.data.startedAt is int)
           && request.resource.data.submittedAt is int
           && request.resource.data.at == request.time;
-        allow update: if false;
+        allow update: if ownsClass(code) && classIsActive(code) && examIsActive()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['assessment'])
+          && validAssessment();
         allow delete: if ownsClass(code);
       }
     }
