@@ -3,6 +3,8 @@
 Chạy toàn bộ app trong trình duyệt ẩn (Playwright) với **Firebase giả lập** (có port đủ `firestore.rules`)
 và **Gemini giả lập** — không cần mạng, không tốn lượt gọi API, không đụng dữ liệu thật.
 
+Vercel triển khai AdaptiveMath từ thư mục gốc của repo. `.vercelignore` loại `tools/kiem-thu/` khỏi bản web. Chạy bộ kiểm thử bằng các lệnh dưới đây.
+
 ```bash
 cd tools/kiem-thu
 npm install
@@ -21,6 +23,12 @@ npm test
 | `npm run giao-de` | Giáo viên tải đề PDF (`fixtures/de-mau.pdf`) lên lớp: tự che tên trường, nhập đáp án; học sinh ngoài lớp không đọc được đề, trong lớp không đọc được đáp án trước khi nộp; làm bài, nộp (không sửa được), chấm; GV xem bảng điểm, cho làm lại, xóa đề. Ảnh chụp ở `anh-chup/giao-de/` |
 
 `db.js` chứa bản port của `firestore.rules` — sửa rules thì sửa cả ở đây.
+
+Bộ kiểm thử quy tắc giao đề dùng Firebase Emulator Suite. Chạy lệnh sau từ thư mục gốc của repo.
+
+```bash
+firebase emulators:exec --only auth,firestore --project demo-adaptivemath "node tools/kiem-thu/firestore-exams-test.js"
+```
 
 ## Nội dung bài học dùng thử
 
