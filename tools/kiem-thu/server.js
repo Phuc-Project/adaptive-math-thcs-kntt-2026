@@ -11,6 +11,8 @@ async function start(root, port, gemini) {
   const out = path.join(__dirname, 'bundle-' + port + '.mjs');
   await esbuild.build({ entryPoints: [path.join(__dirname, 'tutor-handler.mjs')], bundle: true, format: 'esm', platform: 'neutral', outfile: out, logLevel: 'silent' });
   const mod = await import(require('url').pathToFileURL(out).href + '?t=' + Date.now());
+  // Module đã nạp vào bộ nhớ — xoá file tạm để không dồn hàng chục bundle-*.mjs sau mỗi lần chạy.
+  fs.rmSync(out, { force: true });
   const handler = mod.default;
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
