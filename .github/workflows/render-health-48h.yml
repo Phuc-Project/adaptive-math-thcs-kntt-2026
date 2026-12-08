@@ -4,17 +4,23 @@ on:
   push:
     branches: [main]
     paths: [.github/workflows/render-health-48h.yml]
-  schedule:
-    - cron: '3,13,23,33,43,53 * * * *'
   workflow_dispatch:
 
-permissions:
-  actions: write
+permissions: {}
+
+concurrency:
+  group: adaptivemath-render-health-window
+  cancel-in-progress: false
 
 jobs:
   health:
     runs-on: ubuntu-latest
-    timeout-minutes: 19
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        segment: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     env:
       RENDER_HEALTH_URL: https://adaptivemath-api-b7td.onrender.com/health
       STOP_AT_UTC: '2026-12-10T04:15:00Z'
@@ -22,10 +28,11 @@ jobs:
       - name: Probe Render every five minutes during this run
         run: |
           end=$(date -u -d "$STOP_AT_UTC" +%s)
+          segment_end=$(( $(date -u +%s) + 330 * 60 ))
+          if (( segment_end < end )); then end=$segment_end; fi
           failures=0
-          for attempt in 1 2 3 4; do
-            now=$(date -u +%s)
-            if (( now >= end )); then break; fi
+          while (( $(date -u +%s) < end )); do
+            next=$(( $(date -u +%s) + 300 ))
             if ! curl --fail --silent --show-error --max-time 45 --retry 2 --retry-delay 5 --retry-max-time 60 "$RENDER_HEALTH_URL" \
               | jq -e '.ok == true and .service == "adaptivemath-api"' >/dev/null; then
               failures=$((failures + 1))
@@ -33,14 +40,8 @@ jobs:
             else
               echo "Render API is healthy at $(date -u +%FT%TZ)"
             fi
-            if (( attempt < 4 && $(date -u +%s) + 300 < end )); then sleep 300; else break; fi
+            if (( next >= end )); then break; fi
+            wait=$(( next - $(date -u +%s) ))
+            if (( wait > 0 )); then sleep "$wait"; fi
           done
           (( failures == 0 ))
-      - name: Disable the workflow after the monitoring window
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if (( $(date -u +%s) >= $(date -u -d "$STOP_AT_UTC" +%s) )); then
-            gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/render-health-48h.yml/disable"
-          fi
