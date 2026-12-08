@@ -10,6 +10,23 @@ permissions:
   contents: read
 
 jobs:
+  rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.18.0'
+      - name: Firestore rules and class import on the emulator
+        run: |
+          # Runner images ship JDK 21 alongside the default; the emulator needs 21+.
+          export JAVA_HOME="${JAVA_HOME_21_X64:-$JAVA_HOME}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          npm install --global firebase-tools@15.29.0 --no-audit --no-fund
+          firebase emulators:exec --only auth,firestore --project demo-adaptivemath "node tools/kiem-thu/firestore-exams-test.js && node tools/kiem-thu/firestore-roster-test.js && node tools/nhap-lop/nhap-lop-test.mjs"
+
   api:
     runs-on: ubuntu-latest
     timeout-minutes: 8

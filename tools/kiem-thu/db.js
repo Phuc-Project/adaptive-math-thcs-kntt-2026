@@ -147,12 +147,28 @@ function createDb(opts) {
       }
       return false;
     }
+    if (p[0] === 'classes' && p[2] === 'roster') {
+      const code = p[1];
+      const owns = ownsClass(uid, code);
+      if (p.length === 3) return op === 'list' && owns;
+      if (op === 'get') return owns || (!!uid && classIsActive(code));
+      if (op === 'create' || op === 'update') {
+        return owns && classIsActive(code) && p[3] === 'main'
+          && Object.keys(after).every((k) => ['students', 'updatedAt'].includes(k))
+          && Array.isArray(after.students) && after.students.length > 0 && after.students.length <= 80;
+      }
+      if (op === 'delete') return owns;
+      return false;
+    }
     if (p[0] === 'classes' && p[2] === 'members') {
       const code = p[1];
       if (p.length === 3 && op === 'list') return ownsClass(uid, code);
       const id = p[3];
       if (op === 'get') return uid === id || ownsClass(uid, code);
-      if (op === 'create') return uid === id && role(uid) === 'student' && after.uid === id && classIsActive(code) && !('help' in after);
+      const rosterClaimOk = (d) =>
+        (d.rosterNo == null || (Number.isInteger(d.rosterNo) && d.rosterNo > 0 && d.rosterNo <= 999))
+        && (d.rosterName == null || (typeof d.rosterName === 'string' && d.rosterName.length <= 80));
+      if (op === 'create') return uid === id && role(uid) === 'student' && after.uid === id && classIsActive(code) && rosterClaimOk(after) && !('help' in after);
       if (op === 'update') {
         let selfOk;
         if (rulesVariant === 'old') {
@@ -161,6 +177,7 @@ function createDb(opts) {
           selfOk =
             uid === id &&
             after.uid === before.uid &&
+            rosterClaimOk(after) &&
             (!('help' in after) ||
               (after.help?.status === 'pending' && typeof after.help.message === 'string'
                 && after.help.message.length > 0 && after.help.message.length <= 1000

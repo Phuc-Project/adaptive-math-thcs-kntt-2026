@@ -42,3 +42,5 @@ jobs:
         run: |
           npm run kho-de
           npm run giao-de
+      - name: Class rosters from the school gradebook
+        run: npm run danh-sach

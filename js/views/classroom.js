@@ -31,6 +31,8 @@
       membership: null, // own roster row: holds any help exchange
       codeInput: '',
       found: null, // a class looked up but not yet joined
+      roster: [], // danh sách lớp theo sổ điểm của lớp vừa tìm (có thể rỗng)
+      rosterNo: '', // STT em chọn: '' = chưa chọn, '0' = không có tên trong danh sách
       busy: false,
       helpText: '',
     };
@@ -82,8 +84,19 @@
       render();
       try {
         state.found = await room.findClass(code);
+        state.roster = [];
+        state.rosterNo = '';
         if (!state.found) {
           state.error = 'Không tìm thấy lớp với mã này. Kiểm tra lại với giáo viên.';
+        } else {
+          // Không có danh sách (lớp tự tạo) hoặc đọc lỗi: vẫn cho vào lớp bình thường.
+          try {
+            state.roster = await room.getRoster(state.found.code);
+          } catch (err) {
+            state.roster = [];
+          }
+          const guess = room.guessRosterNo(state.roster, AM.auth.displayName());
+          state.rosterNo = guess ? String(guess) : '';
         }
       } catch (err) {
         state.error = AM.fb.describeError(err);
@@ -94,11 +107,17 @@
 
     async function confirmJoin() {
       if (!state.found) return; // the code was edited after the lookup
+      if (state.roster.length && state.rosterNo === '') {
+        state.error = 'Em hãy chọn đúng họ tên của mình trong danh sách lớp.';
+        return render();
+      }
       state.busy = true;
       state.error = null;
       render();
       try {
-        const joined = await room.joinClass(state.found.code);
+        const no = Number(state.rosterNo) || null;
+        const picked = no ? state.roster.find((r) => r.no === no) : null;
+        const joined = await room.joinClass(state.found.code, no, picked ? picked.name : null);
         state.cls = joined;
         state.membership = await room.myMembership();
         state.found = null;
@@ -221,6 +240,7 @@
                 el('strong', {}, state.found.name),
                 el('span', { class: 'muted-sm', style: { display: 'block' } },
                   'Giáo viên: ' + state.found.teacherName),
+                rosterPicker(),
               ),
               el(
                 'button',
@@ -229,6 +249,33 @@
               ),
             )
           : null,
+      );
+    }
+
+    /** Học sinh chọn tên mình trong sổ điểm để giáo viên biết em đã vào app. */
+    function rosterPicker() {
+      if (!state.roster.length) return null;
+      const select = el(
+        'select',
+        {
+          class: 'field',
+          id: 'roster-pick',
+          'aria-label': 'Chọn họ tên của em',
+          disabled: state.busy,
+          onchange: function (e) {
+            state.rosterNo = e.target.value;
+          },
+        },
+        el('option', { value: '' }, '— Chọn họ tên của em —'),
+        state.roster.map((r) => el('option', { value: String(r.no) }, r.no + '. ' + r.name)),
+        el('option', { value: '0' }, 'Em không thấy tên mình trong danh sách'),
+      );
+      select.value = state.rosterNo;
+      return el(
+        'label',
+        { class: 'stack-sm', style: { display: 'block', marginTop: '0.6rem' } },
+        el('span', { class: 'muted-sm' }, 'Em là ai trong danh sách lớp (' + state.roster.length + ' học sinh)?'),
+        select,
       );
     }
 

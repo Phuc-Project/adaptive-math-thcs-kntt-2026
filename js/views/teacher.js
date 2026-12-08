@@ -28,7 +28,26 @@
   // ===========================================================================
 
   function classListScreen(container) {
-    const state = { loading: true, error: null, classes: [], creating: false, newName: '' };
+    const state = { loading: true, error: null, classes: [], creating: false, newName: '', stats: {} };
+
+    /** Mỗi lớp: bao nhiêu em trong sổ điểm đã vào app. Lỗi từng lớp không chặn cả trang. */
+    async function loadStats() {
+      await Promise.all(
+        state.classes.map(async function (cls) {
+          try {
+            const [roster, members] = await Promise.all([
+              cls.rosterSize ? room.getRoster(cls.code) : Promise.resolve([]),
+              room.listMembers(cls.code),
+            ]);
+            const m = room.matchRoster(roster, members);
+            state.stats[cls.code] = { joined: m.joined, total: m.total, members: members.length };
+          } catch (err) {
+            state.stats[cls.code] = null;
+          }
+        }),
+      );
+      render();
+    }
 
     async function load() {
       state.loading = true;
@@ -45,6 +64,7 @@
       }
       state.loading = false;
       render();
+      if (!state.error) void loadStats();
     }
 
     async function create() {
@@ -106,15 +126,38 @@
           'span',
           { class: 'grow' },
           el('span', { class: 'title', style: { display: 'block' } }, cls.name),
-          el(
-            'span',
-            { class: 'muted-sm' },
-            'Tạo ' + U.relativeTime(cls.createdAt, 'vừa xong'),
-          ),
+          el('span', { class: 'muted-sm' }, classMeta(cls)),
         ),
         el('span', { class: 'class-code' }, cls.code),
         U.icon('chevron_right'),
       );
+    }
+
+    function classMeta(cls) {
+      const st = state.stats[cls.code];
+      const parts = [];
+      if (cls.grade) parts.push(C.GRADE_LABELS[cls.grade]);
+      if (st && st.total) parts.push(st.joined + '/' + st.total + ' em đã vào app');
+      else if (st) parts.push(st.members + ' học sinh đã vào lớp');
+      else if (cls.rosterSize) parts.push('Sĩ số ' + cls.rosterSize);
+      if (!parts.length) parts.push('Tạo ' + U.relativeTime(cls.createdAt, 'vừa xong'));
+      return parts.join(' · ');
+    }
+
+    /** Tổng các lớp: giáo viên thấy ngay bao nhiêu học sinh đã dùng app. */
+    function totalsStrip() {
+      const stats = state.classes.map((c) => state.stats[c.code]).filter(Boolean);
+      if (!stats.length) return null;
+      const total = stats.reduce((n, s) => n + s.total, 0);
+      const joined = stats.reduce((n, s) => n + s.joined, 0);
+      const members = stats.reduce((n, s) => n + s.members, 0);
+      const tiles = [ui.statTile(String(state.classes.length), 'lớp')];
+      if (total) {
+        tiles.push(ui.statTile(String(total), 'học sinh theo sổ điểm'));
+        tiles.push(ui.statTile(joined + '/' + total, 'em đã vào app'));
+      }
+      tiles.push(ui.statTile(String(members), 'tài khoản trong các lớp'));
+      return ui.statStrip(tiles, tiles.length);
     }
 
     function render() {
@@ -127,6 +170,7 @@
           'div',
           { class: 'stack-sm' },
           state.error ? ui.banner('error', state.error) : null,
+          totalsStrip(),
           createCard(),
           state.classes.length === 0
             ? ui.empty(
@@ -173,6 +217,12 @@
       error: null,
       cls: null,
       members: [],
+      roster: [],
+      rosterFilter: 'all', // all | joined | missing
+      importText: '',
+      importGrade: null,
+      importBusy: false,
+      importError: null,
       sortBy: 'name',
       replyFor: null, // uid whose reply box is open
       replyQuestion: null,
@@ -192,11 +242,13 @@
           state.cls = null;
           state.error = 'Lớp này không thuộc tài khoản của bạn.';
         } else {
-          state.members = await AM.sync.withTimeout(
-            room.listMembers(code),
-            READ_TIMEOUT_MS,
-            'Tải danh sách học sinh',
-          );
+          const [members, roster] = await Promise.all([
+            AM.sync.withTimeout(room.listMembers(code), READ_TIMEOUT_MS, 'Tải danh sách học sinh'),
+            // Lớp chưa nhập sổ điểm (hoặc đọc lỗi) vẫn hiện bình thường.
+            AM.sync.withTimeout(room.getRoster(code), READ_TIMEOUT_MS, 'Tải danh sách lớp').catch(() => []),
+          ]);
+          state.members = members;
+          state.roster = roster;
         }
       } catch (err) {
         state.error = AM.fb.describeError(err);
@@ -484,6 +536,193 @@
       );
     }
 
+    /**
+     * Mỗi dòng một em. Nhận "1. Nguyễn Văn A", "Nguyễn Văn A", hoặc nguyên một dòng
+     * dán từ Excel ("1<TAB>Nguyễn Văn A<TAB>01/01/2012<TAB>Kinh") — khi đó CHỈ giữ
+     * cột STT và họ tên, bỏ ngày sinh / dân tộc. Dòng tiêu đề ("STT", "Họ và tên") bị bỏ qua.
+     */
+    function parseRosterText(text) {
+      const out = [];
+      String(text || '')
+        .split(/\r?\n/)
+        .forEach(function (line) {
+          const cells = line.split('\t').map((c) => c.replace(/\s+/g, ' ').trim()).filter(Boolean);
+          if (!cells.length) return;
+          if (/^(stt|số\s*tt|họ\s*(và|&)?\s*tên)/i.test(cells[0]) || /^họ\s*(và|&)?\s*tên/i.test(cells[1] || '')) return;
+          let no = null;
+          let name;
+          if (cells.length > 1 && /^\d{1,3}$/.test(cells[0])) {
+            no = Number(cells[0]);
+            name = cells[1];
+          } else {
+            const m = cells[0].match(/^(\d{1,3})[.)\-:\s]+(.+)$/);
+            if (m) {
+              no = Number(m[1]);
+              name = m[2].trim();
+            } else {
+              name = cells[0];
+            }
+          }
+          if (!name || /^\d+$/.test(name)) return;
+          out.push({ no: no || (out.length ? out[out.length - 1].no + 1 : 1), name: name });
+        });
+      return room.cleanRoster(out);
+    }
+
+    async function importRoster() {
+      const students = parseRosterText(state.importText);
+      if (!students.length) {
+        state.importError = 'Chưa có tên học sinh nào. Dán mỗi em một dòng.';
+        return render();
+      }
+      state.importBusy = true;
+      state.importError = null;
+      render();
+      try {
+        state.roster = await room.saveRoster(code, students, state.importGrade || state.cls.grade);
+        if (state.importGrade) state.cls.grade = state.importGrade;
+        state.importText = '';
+      } catch (err) {
+        state.importError = AM.fb.describeError(err);
+      }
+      state.importBusy = false;
+      render();
+    }
+
+    function importCard() {
+      return ui.sectionCard(
+        [U.icon('upload'), 'Nhập danh sách lớp từ sổ điểm'],
+        'Dán cột "Họ và tên" (mỗi em một dòng, có thể kèm số thứ tự). Học sinh sẽ chọn đúng tên mình khi vào lớp, ' +
+          'nhờ đó thầy cô biết em nào đã vào app.',
+        el('textarea', {
+          class: 'field',
+          id: 'roster-import',
+          rows: 6,
+          placeholder: '1. Nguyễn Văn An\n2. Trần Thị Bình\n…',
+          disabled: state.importBusy,
+          oninput: function (e) {
+            state.importText = e.target.value;
+          },
+        }, state.importText),
+        el(
+          'div',
+          { class: 'row' },
+          el('label', { class: 'muted-sm' }, 'Khối'),
+          el(
+            'select',
+            {
+              class: 'field',
+              style: { width: 'auto' },
+              onchange: function (e) {
+                state.importGrade = Number(e.target.value) || null;
+              },
+            },
+            el('option', { value: '' }, state.cls.grade ? C.GRADE_LABELS[state.cls.grade] : '— chọn khối —'),
+            [6, 7, 8, 9].map((g) => el('option', { value: String(g), selected: state.importGrade === g || null }, C.GRADE_LABELS[g])),
+          ),
+          el(
+            'button',
+            { class: 'btn btn-primary', disabled: state.importBusy, onclick: importRoster },
+            state.importBusy ? U.icon('autorenew', 'spin') : U.icon('save'),
+            state.importBusy ? 'Đang lưu…' : 'Lưu danh sách',
+          ),
+        ),
+        state.importError ? ui.banner('error', state.importError) : null,
+      );
+    }
+
+    /** Sổ điểm ↔ tài khoản: bao nhiêu em đã vào app, em nào chưa. */
+    function officialRosterCard() {
+      if (!state.roster.length) return importCard();
+      const match = room.matchRoster(state.roster, state.members);
+      const missing = match.total - match.joined;
+      const rows = match.rows.filter(function (r) {
+        if (state.rosterFilter === 'joined') return r.members.length > 0;
+        if (state.rosterFilter === 'missing') return r.members.length === 0;
+        return true;
+      });
+      const filterBtn = (key, label) =>
+        el(
+          'button',
+          {
+            class: U.cn('ex-chip', state.rosterFilter === key && 'is-active'),
+            onclick: function () {
+              state.rosterFilter = key;
+              render();
+            },
+          },
+          label,
+        );
+      const body = rows.map(function (r) {
+        const joined = r.members.length > 0;
+        const dup = r.members.length > 1;
+        return el(
+          'tr',
+          { class: joined ? null : 'is-missing' },
+          el('td', { class: 'num', 'data-label': 'STT' }, String(r.no)),
+          el('td', { 'data-label': 'Họ và tên' }, el('span', { class: 'roster-name' }, r.name)),
+          el(
+            'td',
+            { 'data-label': 'Trạng thái' },
+            joined ? el('span', { class: 'ok-text' }, 'Đã vào app') : el('span', { class: 'warn-text' }, 'Chưa vào app'),
+            dup ? el('span', { class: 'warn-text', style: { display: 'block' } }, r.members.length + ' tài khoản cùng chọn tên này') : null,
+          ),
+          el(
+            'td',
+            { 'data-label': 'Tài khoản' },
+            joined ? r.members.map((m) => el('span', { class: 'muted-sm', style: { display: 'block' } }, m.displayName || m.email)) : '—',
+          ),
+        );
+      });
+      return el(
+        'section',
+        { class: 'card stack-sm', id: 'official-roster' },
+        el(
+          'div',
+          { class: 'row roster-tools' },
+          el('h2', { class: 'card-title grow' }, 'Danh sách lớp theo sổ điểm'),
+          el('strong', { class: 'roster-joined-count' }, match.joined + '/' + match.total + ' em đã vào app'),
+        ),
+        ui.bar(match.total ? match.joined / match.total : 0, 'kha'),
+        el(
+          'div',
+          { class: 'xm-tabs' },
+          filterBtn('all', 'Tất cả (' + match.total + ')'),
+          filterBtn('joined', 'Đã vào (' + match.joined + ')'),
+          filterBtn('missing', 'Chưa vào (' + missing + ')'),
+        ),
+        el(
+          'div',
+          { class: 'roster-wrap' },
+          el(
+            'table',
+            { class: 'roster' },
+            el(
+              'thead',
+              {},
+              el(
+                'tr',
+                {},
+                el('th', { scope: 'col', class: 'num' }, 'STT'),
+                el('th', { scope: 'col' }, 'Họ và tên'),
+                el('th', { scope: 'col' }, 'Trạng thái'),
+                el('th', { scope: 'col' }, 'Tài khoản'),
+              ),
+            ),
+            el('tbody', {}, body),
+          ),
+        ),
+        match.extra.length
+          ? el(
+              'p',
+              { class: 'muted-sm' },
+              match.extra.length + ' tài khoản trong lớp chưa khớp tên nào trong sổ điểm: ' +
+                match.extra.map((m) => m.displayName || m.email).join(', ') + '.',
+            )
+          : null,
+      );
+    }
+
     function rosterTable(members) {
       const head = el(
         'tr',
@@ -605,6 +844,7 @@
           members.length === 0 ? codeCard() : null,
           helpSection(),
           members.length ? summaryTiles() : null,
+          officialRosterCard(),
           members.length === 0
             ? null
             : el('section', { class: 'card stack-sm' }, sortBar(), rosterTable(members)),
@@ -645,6 +885,9 @@
               '← Danh sách lớp',
             ),
             el('h1', { class: 'page-title' }, state.cls ? state.cls.name : 'Lớp học'),
+            state.cls && state.cls.grade
+              ? el('p', { class: 'page-sub' }, C.GRADE_LABELS[state.cls.grade] + (state.roster.length ? ' · Sĩ số ' + state.roster.length : ''))
+              : null,
             state.cls && state.members.length ? codeInline() : null,
           ),
           body,

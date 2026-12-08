@@ -20,6 +20,7 @@ npm test
 | `npm run buoi-hoc` | Số câu mỗi buổi (5 / 10 / 15 / tự động theo thời gian): onboarding, lộ trình, đổi số câu ngay trong buổi luyện |
 | `npm run hoc-thu` | Bài học dùng thử **Hằng đẳng thức đáng nhớ** (`#/thu`): khách đăng ký từ trang giới thiệu → vào thẳng bài; lý thuyết, 10 câu dễ → khó, bài tập trong sách, Gia sư AI có câu gợi ý; học sinh lớp khác; giáo viên; giao diện điện thoại. Ảnh chụp lưu ở `anh-chup/dung-thu/` |
 | `npm run kho-de` | Kho đề thi (`#/exams`): học sinh lớp 8 thấy danh sách đề, lọc theo loại, mở đề (tờ đề + phiếu trả lời), đồng hồ, tô đáp án, tải lại vẫn giữ, nộp bài → chấm, đáp án; lớp 9 đề thi thử vào 10; giao diện điện thoại. Ảnh chụp ở `anh-chup/kho-de/` |
+| `npm run danh-sach` | Danh sách lớp theo sổ điểm: GV dán danh sách → học sinh chọn đúng tên khi vào lớp (bắt buộc nếu lớp có danh sách) → GV thấy "x/N em đã vào app", lọc em chưa vào; giao đề bắt buộc chọn lớp, khối lấy theo lớp; quyền đọc/ghi roster; xoá lớp xoá luôn roster |
 | `npm run giao-de` | Giáo viên tải đề PDF (`fixtures/de-mau.pdf`) lên lớp: tự che tên trường, nhập đáp án; học sinh ngoài lớp không đọc được đề, trong lớp không đọc được đáp án trước khi nộp; làm bài, nộp (không sửa được), chấm; GV xem bảng điểm, cho làm lại, xóa đề. Ảnh chụp ở `anh-chup/giao-de/` |
 
 `db.js` chứa bản port của `firestore.rules` — sửa rules thì sửa cả ở đây.
@@ -27,7 +28,7 @@ npm test
 Bộ kiểm thử quy tắc giao đề dùng Firebase Emulator Suite. Chạy lệnh sau từ thư mục gốc của repo.
 
 ```bash
-firebase emulators:exec --only auth,firestore --project demo-adaptivemath "node tools/kiem-thu/firestore-exams-test.js"
+firebase emulators:exec --only auth,firestore --project demo-adaptivemath "node tools/kiem-thu/firestore-exams-test.js && node tools/kiem-thu/firestore-roster-test.js && node tools/nhap-lop/nhap-lop-test.mjs"
 ```
 
 ## Nội dung bài học dùng thử

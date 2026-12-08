@@ -6,11 +6,12 @@
     "may-chu": "node server-test.mjs ../..",
     "e2e": "node e2e.js ../..",
     "luong": "node flow.js ../..",
-    "test": "node server-test.mjs ../.. && node e2e.js ../.. && node flow.js ../.. && node session-test.js ../.. && node trial-test.js ../..",
+    "test": "node server-test.mjs ../.. && node e2e.js ../.. && node flow.js ../.. && node session-test.js ../.. && node trial-test.js ../.. && node roster-test.js ../..",
     "buoi-hoc": "node session-test.js ../..",
     "hoc-thu": "node trial-test.js ../..",
     "kho-de": "node exam-test.js ../..",
-    "giao-de": "node exam-upload-test.js ../.."
+    "giao-de": "node exam-upload-test.js ../..",
+    "danh-sach": "node roster-test.js ../.."
   },
   "dependencies": {
     "esbuild": "^0.24.0",

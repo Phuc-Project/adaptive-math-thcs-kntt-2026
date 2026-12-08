@@ -904,12 +904,13 @@
   // Giáo viên: tải đề lên, xem bài nộp
   // -------------------------------------------------------------------------
 
-  function uploadForm(code, onDone) {
+  function uploadForm(code, onDone, classGrade) {
     const f = {
       pages: [],
       title: '',
       type: 'KT',
-      grade: 8,
+      // Khối của lớp (từ sổ điểm) — giáo viên không phải chọn lại, khó giao nhầm khối.
+      grade: classGrade >= 6 && classGrade <= 9 ? classGrade : 8,
       time: 45,
       nTn: 0,
       nTl: 0,
@@ -1330,6 +1331,41 @@
     })();
   }
 
+  /** Giáo viên nhiều lớp: chọn lớp trước khi giao đề, không đoán thay. */
+  function classPicker(classes) {
+    return ui.page(
+      { title: 'Kho đề thi', activeRoute: '#/exams' },
+      el(
+        'section',
+        { class: 'stack-sm' },
+        el('h1', { class: 'page-title' }, 'Giao đề thi'),
+        el('p', { class: 'page-sub' }, 'Chọn lớp sẽ nhận đề. Đề chỉ hiện với học sinh đã vào đúng lớp đó.'),
+      ),
+      el(
+        'div',
+        { class: 'list', id: 'exam-class-picker' },
+        classes.map((c) =>
+          el(
+            'a',
+            { class: 'list-row class-row', href: '#/exams?cls=' + encodeURIComponent(c.code) },
+            el(
+              'span',
+              { class: 'grow' },
+              el('span', { class: 'title', style: { display: 'block' } }, c.name),
+              el(
+                'span',
+                { class: 'muted-sm' },
+                [c.grade ? C.GRADE_LABELS[c.grade] : null, c.rosterSize ? 'Sĩ số ' + c.rosterSize : null].filter(Boolean).join(' · ') || 'Mã ' + c.code,
+              ),
+            ),
+            el('span', { class: 'class-code' }, c.code),
+            U.icon('chevron_right'),
+          ),
+        ),
+      ),
+    );
+  }
+
   function teacherView(params) {
     const container = el('div', {});
     U.mount(container, ui.page({ title: 'Kho đề thi', activeRoute: '#/exams' }, loading('Đang tải lớp…')));
@@ -1349,6 +1385,10 @@
             ui.empty('🏫', 'Bạn chưa có lớp nào', 'Tạo lớp trước, rồi tải đề lên để giao cho học sinh trong lớp.', el('a', { class: 'btn btn-primary', href: '#/teacher' }, 'Tạo lớp')),
           ),
         );
+        return;
+      }
+      if (!params.cls && classes.length > 1) {
+        U.mount(container, classPicker(classes));
         return;
       }
       const selected = params.cls ? classes.find((c) => c.code === params.cls) : classes[0];
@@ -1411,7 +1451,7 @@
             : showForm
             ? uploadForm(code, () => {
                 window.location.hash = '#/exams?cls=' + code + '&t=' + Date.now();
-              })
+              }, selected.grade)
             : el('div', {}, el('a', { class: 'btn btn-primary', href: '#/exams?cls=' + code + '&new=1' }, U.icon('upload_file'), 'Tải đề lên')),
           list.length
             ? el(

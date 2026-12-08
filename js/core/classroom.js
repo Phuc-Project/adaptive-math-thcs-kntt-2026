@@ -78,6 +78,114 @@
   }
 
   // ---------------------------------------------------------------------------
+  // Danh sách lớp chính thức (nhập từ sổ điểm)
+  //
+  //   classes/{CODE}/roster/main   { students: [{ no, name }], source, updatedAt }
+  //
+  // Chỉ giữ STT + họ tên — không ngày sinh, dân tộc, điểm số. Học sinh chọn tên
+  // mình khi vào lớp (members/{uid}.rosterNo), nhờ đó giáo viên biết chính xác
+  // bao nhiêu em trong sổ đã vào app và em nào chưa.
+  // ---------------------------------------------------------------------------
+
+  const MAX_ROSTER = 80;
+
+  function rosterDoc(code) {
+    return classDoc(code).collection('roster').doc('main');
+  }
+
+  function validGrade(g) {
+    const n = Number(g);
+    return n >= 6 && n <= 9 && Number.isInteger(n) ? n : null;
+  }
+
+  /** "Nguyễn  Thị Ánh" → "nguyen thi anh": so tên không phân biệt dấu/hoa/khoảng trắng. */
+  function nameKey(name) {
+    return String(name || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  /** Làm sạch danh sách: bỏ dòng trống, STT trùng, tên quá dài. */
+  function cleanRoster(students) {
+    if (!Array.isArray(students)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const s of students) {
+      const no = Number(s && s.no);
+      const name = String((s && s.name) || '').replace(/\s+/g, ' ').trim();
+      if (!Number.isInteger(no) || no < 1 || no > 999 || !name || name.length > 80 || seen.has(no)) continue;
+      seen.add(no);
+      out.push({ no: no, name: name });
+    }
+    return out.sort((a, b) => a.no - b.no).slice(0, MAX_ROSTER);
+  }
+
+  /** Danh sách lớp chính thức, hoặc [] nếu lớp chưa nhập sổ điểm. */
+  async function getRoster(code) {
+    requireReady();
+    const snap = await rosterDoc(code).get();
+    if (!snap.exists) return [];
+    return cleanRoster((snap.data() || {}).students);
+  }
+
+  /** Giáo viên ghi (thay) danh sách lớp; đồng thời cập nhật sĩ số trên lớp. */
+  async function saveRoster(code, students, grade) {
+    requireReady();
+    const clean = cleanRoster(students);
+    if (!clean.length) throw new Error('Danh sách học sinh trống.');
+    const batch = fb.db().batch();
+    batch.set(rosterDoc(code), { students: clean, updatedAt: fb.serverTimestamp() });
+    const fields = { rosterSize: clean.length };
+    if (validGrade(grade)) fields.grade = validGrade(grade);
+    batch.update(classDoc(code), fields);
+    await batch.commit();
+    return clean;
+  }
+
+  /**
+   * Ghép danh sách sổ điểm với các tài khoản đã vào lớp.
+   *
+   * Ưu tiên số thứ tự học sinh tự chọn khi vào lớp; tài khoản cũ chưa chọn thì
+   * ghép theo họ tên (không dấu) nếu khớp đúng một dòng. Hai tài khoản cùng
+   * nhận một STT thì cả hai vẫn hiện, kèm cảnh báo cho giáo viên kiểm tra.
+   *
+   * Trả về { rows: [{no, name, members: [...]}], extra: [...], joined, total }.
+   */
+  function matchRoster(roster, members) {
+    const rows = cleanRoster(roster).map((r) => ({ no: r.no, name: r.name, members: [] }));
+    const byNo = new Map(rows.map((r) => [r.no, r]));
+    const extra = [];
+    const unplaced = [];
+    for (const m of members || []) {
+      const row = m.rosterNo ? byNo.get(m.rosterNo) : null;
+      // STT chỉ tin được khi tên đã chọn vẫn khớp (sổ điểm có thể được đánh số lại).
+      if (row && (!m.rosterName || nameKey(m.rosterName) === nameKey(row.name))) row.members.push(m);
+      else unplaced.push(m);
+    }
+    for (const m of unplaced) {
+      const key = nameKey(m.rosterName || m.displayName);
+      const hits = key ? rows.filter((r) => nameKey(r.name) === key) : [];
+      if (hits.length === 1 && hits[0].members.length === 0) hits[0].members.push(m);
+      else extra.push(m);
+    }
+    const joined = rows.filter((r) => r.members.length > 0).length;
+    return { rows: rows, extra: extra, joined: joined, total: rows.length };
+  }
+
+  /** STT gợi ý cho học sinh dựa trên tên tài khoản, hoặc null. */
+  function guessRosterNo(roster, displayName) {
+    const key = nameKey(displayName);
+    if (!key) return null;
+    const hits = cleanRoster(roster).filter((r) => nameKey(r.name) === key);
+    return hits.length === 1 ? hits[0].no : null;
+  }
+
+  // ---------------------------------------------------------------------------
   // Teacher side
   // ---------------------------------------------------------------------------
 
@@ -148,6 +256,8 @@
           name: d.name || '(chưa đặt tên)',
           teacherId: d.teacherId,
           teacherName: d.teacherName || '',
+          grade: validGrade(d.grade),
+          rosterSize: Number.isInteger(d.rosterSize) ? d.rosterSize : 0,
           createdAt: toDate(d.createdAt),
         };
       })
@@ -180,6 +290,7 @@
     for (const exam of exams) await AM.classExams.remove(code, exam.id);
     const members = await membersCol(code).get();
     await Promise.all(members.docs.map((d) => d.ref.delete()));
+    await rosterDoc(code).delete();
     await classDoc(code).delete();
   }
 
@@ -235,6 +346,8 @@
       name: d.name || '(chưa đặt tên)',
       teacherId: d.teacherId,
       teacherName: d.teacherName || 'Giáo viên',
+      grade: validGrade(d.grade),
+      rosterSize: Number.isInteger(d.rosterSize) ? d.rosterSize : 0,
     };
   }
 
@@ -245,7 +358,7 @@
    * first. Doing that here rather than asking the UI to remember means the
    * membership rows cannot drift out of step with `users/{uid}.classCode`.
    */
-  async function joinClass(rawCode) {
+  async function joinClass(rawCode, rosterNo, rosterName) {
     requireReady();
     const user = AM.auth.currentUser();
     if (!user) throw new Error('Bạn cần đăng nhập.');
@@ -261,6 +374,11 @@
       uid: user.uid,
       displayName: AM.auth.displayName(),
       email: user.email || '',
+      // Số thứ tự của em trong sổ điểm — để giáo viên biết em nào đã vào app.
+      // null = em không thấy tên mình trong danh sách (giáo viên vẫn thấy em).
+      rosterNo: Number.isInteger(rosterNo) && rosterNo > 0 ? rosterNo : null,
+      // Tên đã chọn, để nếu sổ điểm được đánh số lại thì không ghép nhầm sang em khác.
+      rosterName: Number.isInteger(rosterNo) && rosterNo > 0 && rosterName ? String(rosterName).slice(0, 80) : null,
       joinedAt: fb.serverTimestamp(),
     }, { merge: true });
 
@@ -388,6 +506,8 @@
       displayName: d.displayName || '',
       email: d.email || '',
       grade: d.grade || null,
+      rosterNo: Number.isInteger(d.rosterNo) && d.rosterNo > 0 ? d.rosterNo : null,
+      rosterName: typeof d.rosterName === 'string' ? d.rosterName : null,
       joinedAt: toDate(d.joinedAt),
       lastActiveAt: toDate(d.lastActiveAt),
       hasDiagnostic: d.hasDiagnostic === true,
@@ -500,5 +620,13 @@
 
     // shared
     mirrorProgress: mirrorProgress,
+
+    // danh sách lớp chính thức (sổ điểm)
+    getRoster: getRoster,
+    saveRoster: saveRoster,
+    matchRoster: matchRoster,
+    guessRosterNo: guessRosterNo,
+    cleanRoster: cleanRoster,
+    nameKey: nameKey,
   };
 })(window.AM);

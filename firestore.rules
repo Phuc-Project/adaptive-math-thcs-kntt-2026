@@ -166,6 +166,28 @@ service cloud.firestore {
     }
 
     // -----------------------------------------------------------------------
+    // classes/{code}/roster/main — danh sách lớp chính thức (STT + họ tên)
+    //
+    // Nhập từ sổ điểm của trường. Chỉ chủ lớp ghi. Ai có mã lớp (đã đăng nhập)
+    // đọc được để học sinh chọn đúng tên mình khi vào lớp — cùng mức truy cập
+    // với chính tài liệu lớp. Không ai liệt kê được cả bộ sưu tập.
+    // -----------------------------------------------------------------------
+    match /classes/{code}/roster/{rid} {
+      function validRoster() {
+        return rid == 'main'
+          && request.resource.data.keys().hasOnly(['students', 'updatedAt'])
+          && request.resource.data.students is list
+          && request.resource.data.students.size() > 0
+          && request.resource.data.students.size() <= 80;
+      }
+
+      allow get: if ownsClass(code) || (signedIn() && classIsActive(code));
+      allow list: if ownsClass(code);
+      allow create, update: if ownsClass(code) && classIsActive(code) && validRoster();
+      allow delete: if ownsClass(code);
+    }
+
+    // -----------------------------------------------------------------------
     // classes/{code}/members/{uid} — roster + mirrored progress summary
     // -----------------------------------------------------------------------
     match /classes/{code}/members/{uid} {
@@ -184,6 +206,14 @@ service cloud.firestore {
           && after.reply is string && after.reply.size() > 0 && after.reply.size() <= 1000;
       }
 
+      /** STT trong sổ điểm em tự chọn khi vào lớp (tuỳ chọn). */
+      function validRosterClaim(d) {
+        return (!('rosterNo' in d) || d.rosterNo == null
+            || (d.rosterNo is int && d.rosterNo > 0 && d.rosterNo <= 999))
+          && (!('rosterName' in d) || d.rosterName == null
+            || (d.rosterName is string && d.rosterName.size() <= 80));
+      }
+
       allow get: if isSelf(uid) || ownsClass(code);
 
       // The teacher's roster query. Scoped to one class by the path itself.
@@ -198,6 +228,7 @@ service cloud.firestore {
         && myRole() == 'student'
         && request.resource.data.uid == uid
         && classIsActive(code)
+        && validRosterClaim(request.resource.data)
         && !('help' in request.resource.data);
 
       // The student updates their own row (progress mirror + help requests),
@@ -211,6 +242,7 @@ service cloud.firestore {
       allow update: if (isSelf(uid)
           && classIsActive(code)
           && request.resource.data.uid == resource.data.uid
+          && validRosterClaim(request.resource.data)
           && (!('help' in request.resource.data)
               || pendingHelp(request.resource.data.help)
               || ('help' in resource.data
