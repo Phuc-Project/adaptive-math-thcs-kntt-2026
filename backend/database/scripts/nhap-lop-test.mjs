@@ -1,5 +1,5 @@
 // Kiểm thử công cụ nhập lớp trên Firebase Emulator (rules thật).
-// firebase emulators:exec --only auth,firestore --project demo-adaptivemath "node tools/nhap-lop/nhap-lop-test.mjs"
+// firebase emulators:exec --only auth,firestore --project demo-adaptivemath "node backend/database/scripts/nhap-lop-test.mjs"
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync, mkdtempSync } from 'node:fs';

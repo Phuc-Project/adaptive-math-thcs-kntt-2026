@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { handleHealth, handleTutor } from '../functions/api/tutor.js';
+import { handleHealth, handleTutor } from './api/tutor.js';
 
 const maxBodyBytes = 8 * 1024 * 1024;
 const maxTutorRequests = 16;

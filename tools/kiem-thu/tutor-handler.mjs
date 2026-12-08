@@ -1,4 +1,4 @@
-import { handleTutor, handleHealth } from '../../functions/api/tutor.js';
+import { handleTutor, handleHealth } from '../../backend/api/tutor.js';
 
 /**
  * Adapter cho các kiểm thử dùng Gemini giả lập.

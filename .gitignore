@@ -48,4 +48,4 @@ tools/kiem-thu/last-result.json
 tools/kiem-thu/package-lock.json
 
 # Danh sách học sinh thật (sổ điểm) — không bao giờ commit
-tools/nhap-lop/*.json
+backend/database/scripts/*.json

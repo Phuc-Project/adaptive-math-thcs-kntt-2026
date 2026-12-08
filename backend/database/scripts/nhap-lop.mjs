@@ -3,7 +3,7 @@
  * Nhập lớp + danh sách học sinh (từ sổ điểm) cho MỘT tài khoản giáo viên trên Firebase thật.
  *
  *   TEACHER_EMAIL=... TEACHER_PASSWORD=... TEACHER_NAME="Cô ..." \
- *     node tools/nhap-lop/nhap-lop.mjs duong-dan/roster.json [--dry-run]
+ *     node backend/database/scripts/nhap-lop.mjs duong-dan/roster.json [--dry-run]
  *
  * roster.json: { "classes": [ { "name": "Lớp 8A4", "grade": 8, "students": [ { "no": 1, "name": "..." } ] } ] }
  * (chỉ STT + họ tên — đừng đưa ngày sinh, dân tộc, điểm số vào tệp này).

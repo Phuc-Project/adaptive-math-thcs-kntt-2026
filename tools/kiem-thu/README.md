@@ -28,7 +28,7 @@ npm test
 Bộ kiểm thử quy tắc giao đề dùng Firebase Emulator Suite. Chạy lệnh sau từ thư mục gốc của repo.
 
 ```bash
-firebase emulators:exec --only auth,firestore --project demo-adaptivemath "node tools/kiem-thu/firestore-exams-test.js && node tools/kiem-thu/firestore-roster-test.js && node tools/nhap-lop/nhap-lop-test.mjs"
+firebase emulators:exec --only auth,firestore --project demo-adaptivemath "node tools/kiem-thu/firestore-exams-test.js && node tools/kiem-thu/firestore-roster-test.js && node backend/database/scripts/nhap-lop-test.mjs"
 ```
 
 ## Nội dung bài học dùng thử
