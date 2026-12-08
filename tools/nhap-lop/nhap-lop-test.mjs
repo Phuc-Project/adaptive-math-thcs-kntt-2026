@@ -116,4 +116,27 @@ assert.notEqual(student.code, 0);
 assert.match(student.out, /student/);
 ok('Email đang là tài khoản học sinh: dừng và báo cần quản trị viên');
 
+// 7. Chế độ quản trị (giáo viên đăng nhập Google, không có mật khẩu)
+const g = await (await fetch(`http://${FIREBASE_AUTH_EMULATOR_HOST}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'google-gv@test.example', password: 'khongdung', returnSecureToken: true }),
+})).json();
+await fetch(`http://${FIRESTORE_EMULATOR_HOST}/v1/${DOCS}/users?documentId=${g.localId}`, {
+  method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + g.idToken },
+  body: JSON.stringify({ fields: { role: { stringValue: 'teacher' }, email: { stringValue: 'google-gv@test.example' }, displayName: { stringValue: 'Cô Google' } } }),
+});
+const adminEnv = { ADMIN_ACCESS_TOKEN: 'owner', TEACHER_UID: g.localId, TEACHER_EMAIL: 'google-gv@test.example', TEACHER_PASSWORD: '' };
+assert.notEqual(run(good, { ...adminEnv, TEACHER_EMAIL: 'nguoi-khac@test.example' }).code, 0);
+assert.notEqual(run(good, { ...adminEnv, TEACHER_UID: signup.localId, TEACHER_EMAIL: 'hs@test.example' }).code, 0);
+ok('Chế độ quản trị: sai email hoặc tài khoản học sinh thì dừng');
+const adm = run(good, adminEnv);
+assert.equal(adm.code, 0, adm.out);
+const gClasses = await query(g.idToken, g.localId);
+assert.equal(gClasses.length, 3);
+assert.ok(gClasses.every((d) => d.fields.teacherName.stringValue === 'Cô Google'));
+const gc = gClasses[0].name.split('/').pop();
+assert.ok(await get(g.idToken, `classes/${gc}/roster/main`), 'giáo viên đọc được danh sách lớp của mình');
+assert.equal(run(good, adminEnv).code, 0);
+assert.equal((await query(g.idToken, g.localId)).length, 3);
+ok('Chế độ quản trị: tạo 3 lớp thuộc đúng giáo viên, chạy lại không trùng');
+
 console.log(`\nKẾT QUẢ: ${passed}/${passed} đạt`);

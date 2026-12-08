@@ -36,6 +36,12 @@ const file = args.find((a) => !a.startsWith('--'));
 const email = (process.env.TEACHER_EMAIL || '').trim().toLowerCase();
 const password = process.env.TEACHER_PASSWORD || '';
 const teacherName = (process.env.TEACHER_NAME || 'Giáo viên').trim();
+// Chế độ quản trị: cho tài khoản đăng nhập bằng Google (không có mật khẩu).
+// Dùng access token OAuth của chủ project + UID của giáo viên; hồ sơ giáo viên phải
+// có sẵn, đúng email và đúng vai trò — công cụ không tạo hay đổi vai trò ai.
+const ADMIN_TOKEN = process.env.ADMIN_ACCESS_TOKEN || '';
+const TEACHER_UID = (process.env.TEACHER_UID || '').trim();
+const ADMIN = !!ADMIN_TOKEN;
 
 function fail(msg) {
   console.error('LỖI: ' + msg);
@@ -44,7 +50,8 @@ function fail(msg) {
 
 if (!file) fail('Thiếu đường dẫn tệp roster.json');
 if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) fail('TEACHER_EMAIL không hợp lệ');
-if (password.length < 6) fail('TEACHER_PASSWORD cần ít nhất 6 ký tự');
+if (ADMIN && !/^[A-Za-z0-9]{10,128}$/.test(TEACHER_UID)) fail('Chế độ quản trị cần TEACHER_UID hợp lệ');
+if (!ADMIN && password.length < 6) fail('TEACHER_PASSWORD cần ít nhất 6 ký tự');
 
 /** Kiểm tra dữ liệu đầu vào trước khi chạm vào máy chủ. */
 function loadRoster(path) {
@@ -213,11 +220,20 @@ async function saveRoster(auth, code, cls) {
 const classes = loadRoster(file);
 console.log(`Tệp hợp lệ: ${classes.map((c) => `${c.name} (${c.students.length} HS)`).join(', ')}`);
 
-const auth = await signInOrUp();
+const auth = ADMIN ? await adminAuth() : await signInOrUp();
 if (auth) await importAll(auth);
 
+async function adminAuth() {
+  const profile = await getDoc(`users/${TEACHER_UID}`, ADMIN_TOKEN);
+  if (!profile) fail('Không có hồ sơ users/' + TEACHER_UID + ' — giáo viên cần đăng nhập web một lần trước.');
+  if (String(profile.email || '').toLowerCase() !== email) fail(`UID này thuộc email "${profile.email}", không phải ${email}.`);
+  if (profile.role !== 'teacher') fail(`Tài khoản đang là "${profile.role}", không phải giáo viên.`);
+  console.log('• Chế độ quản trị: giáo viên', profile.displayName || email, '(' + TEACHER_UID + ')');
+  return { uid: TEACHER_UID, token: ADMIN_TOKEN, admin: true };
+}
+
 async function importAll(auth) {
-  const profile = DRY ? await getDoc(`users/${auth.uid}`, auth.token) : await ensureTeacherProfile(auth);
+  const profile = DRY || auth.admin ? await getDoc(`users/${auth.uid}`, auth.token) : await ensureTeacherProfile(auth);
   const owned = await myClasses(auth);
   const summary = [];
   for (const cls of classes) {
