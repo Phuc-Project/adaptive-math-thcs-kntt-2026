@@ -162,16 +162,35 @@ const env0 = { GEMINI_API_KEY: 'k', TUTOR_REQUIRE_AUTH: '0' };
   };
   const good = await mk({ aud: 'adaptivemath-tmhp-2026', iss: 'https://securetoken.google.com/adaptivemath-tmhp-2026', sub: 'u1', iat: now - 10, exp: now + 3600 });
   const expired = await mk({ aud: 'adaptivemath-tmhp-2026', iss: 'https://securetoken.google.com/adaptivemath-tmhp-2026', sub: 'u1', iat: now - 7200, exp: now - 3600 });
-  const f = async (u) => (String(u).includes('jwk') ? new Response(JSON.stringify({ keys: [jwk] }), { status: 200 }) : new Response(sse(['chào']), { status: 200 }));
+  let jwksRequests = 0;
+  const f = async (u) => {
+    if (String(u).includes('jwk')) {
+      jwksRequests++;
+      return Response.json({ keys: [jwk] });
+    }
+    return new Response(sse(['chào']), { status: 200 });
+  };
   fn._resetJwksCache();
   const env = { GEMINI_API_KEY: 'k' };
-  const r1 = await fn.handleTutor(post(ask, { Authorization: 'Bearer ' + good }), env, f);
+  const headers = { Authorization: 'Bearer ' + good };
+  const [r1, concurrent] = await Promise.all([
+    fn.handleTutor(post(ask, headers), env, f),
+    fn.handleTutor(post(ask, headers), env, f),
+  ]);
   check('Token Firebase hợp lệ → được hỏi', r1.status === 200 && (await r1.text()).includes('chào'));
+  check('Yêu cầu song song dùng chung một lần tải JWKS', concurrent.status === 200 && (await concurrent.text()).includes('chào') && jwksRequests === 1);
   const r2 = await fn.handleTutor(post(ask, { Authorization: 'Bearer ' + expired }), env, f);
   const j2 = await r2.json();
   check('Token hết hạn → 401 + hướng dẫn tải lại', r2.status === 401 && /hết hạn/.test(j2.error), JSON.stringify(j2));
-  const r3 = await fn.handleTutor(post(ask), env, f);
-  check('Không token → 401', r3.status === 401);
+  let bodyRead = false;
+  const r3 = await fn.handleTutor(post(ask), env, f, null, () => { bodyRead = true; });
+  check('Không token → 401 trước khi đọc nội dung', r3.status === 401 && !bodyRead);
+  const malformed = await fn.handleTutor(post({ messages: 'invalid' }, headers), env, f);
+  check('Dữ liệu sai kiểu → 400', malformed.status === 400);
+  for (let i = 0; i < 17; i++) await fn.handleTutor(post({}, headers), env, f);
+  const limited = await fn.handleTutor(post(ask, headers), env, f);
+  const retryAfter = Number(limited.headers.get('Retry-After'));
+  check('Vượt 20 yêu cầu trên tài khoản → 429 và có thời gian chờ', limited.status === 429 && retryAfter > 0 && retryAfter <= 300);
 }
 // 9. Vercel edge wrapper
 {

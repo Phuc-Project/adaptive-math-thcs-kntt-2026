@@ -4,8 +4,13 @@ import { pipeline } from 'node:stream/promises';
 import { handleHealth, handleTutor } from '../functions/api/tutor.js';
 
 const maxBodyBytes = 8 * 1024 * 1024;
+const maxTutorRequests = 16;
+const diagnosticsInterval = 60_000;
 const port = Number(process.env.PORT || 3000);
 const tutorUrl = new URL('/api/tutor', process.env.PUBLIC_WEB_ORIGIN || 'https://adaptivemath-main.vercel.app');
+let activeTutorRequests = 0;
+let diagnostics;
+let diagnosticsRefresh;
 
 function sendJson(response, status, body, headers = {}) {
   response.writeHead(status, {
@@ -27,6 +32,18 @@ async function readBody(request) {
   return Buffer.concat(chunks, size);
 }
 
+async function tutorDiagnostics() {
+  if (diagnostics?.expires > Date.now()) return diagnostics.data;
+  diagnosticsRefresh ??= (async () => {
+    const signal = AbortSignal.timeout(6000);
+    const result = await handleHealth(process.env, (url, options) => fetch(url, { ...options, signal }));
+    const data = await result.json();
+    diagnostics = { data, expires: Date.now() + diagnosticsInterval };
+    return data;
+  })().finally(() => { diagnosticsRefresh = undefined; });
+  return diagnosticsRefresh;
+}
+
 const server = createServer({ requestTimeout: 60_000 }, async (request, response) => {
   try {
     const path = request.url.split('?', 1)[0];
@@ -43,29 +60,54 @@ const server = createServer({ requestTimeout: 60_000 }, async (request, response
       return sendJson(response, 405, { error: 'Dùng GET hoặc POST.' }, { Allow: 'GET, POST' });
     }
 
-    let result;
     if (request.method === 'GET') {
-      result = await handleHealth(process.env);
-    } else {
-      const body = Number(request.headers['content-length']) > maxBodyBytes ? null : await readBody(request);
-      if (body === null) {
-        request.resume();
-        return sendJson(response, 413, { error: 'Dữ liệu gửi lên quá lớn.' });
-      }
+      return sendJson(response, 200, await tutorDiagnostics());
+    }
+    if (request.headers['sec-fetch-site'] === 'cross-site') {
+      request.resume();
+      return sendJson(response, 403, { error: 'Yêu cầu từ trang khác đã bị chặn.' });
+    }
+    if (Number(request.headers['content-length']) > maxBodyBytes) {
+      request.resume();
+      return sendJson(response, 413, { error: 'Dữ liệu gửi lên quá lớn.' });
+    }
+    if (activeTutorRequests >= maxTutorRequests) {
+      request.resume();
+      return sendJson(response, 429, { error: 'Gia sư AI đang bận. Em thử lại sau ít giây nhé.' }, { 'Retry-After': '3' });
+    }
+
+    activeTutorRequests++;
+    try {
+      const abort = new AbortController();
+      response.once('close', () => {
+        if (!response.writableFinished) abort.abort();
+      });
       // The configured frontend origin supplies exercise images for the tutor.
       // The Host and forwarded headers never select the image origin.
       const tutorRequest = new Request(tutorUrl, {
         method: 'POST',
         headers: request.headers,
-        body,
+        signal: abort.signal,
       });
-      result = await handleTutor(tutorRequest, process.env);
+      const result = await handleTutor(tutorRequest, process.env, fetch, null, async () => {
+        const body = await readBody(request);
+        if (body === null) {
+          return Response.json({ error: 'Dữ liệu gửi lên quá lớn.' }, {
+            status: 413,
+            headers: { 'Cache-Control': 'no-store' },
+          });
+        }
+        return JSON.parse(body.toString('utf8'));
+      });
+      if (abort.signal.aborted) return;
+      response.writeHead(result.status, Object.fromEntries(result.headers));
+      response.flushHeaders();
+      if (result.body) await pipeline(Readable.fromWeb(result.body), response);
+      else response.end();
+    } finally {
+      request.resume();
+      activeTutorRequests--;
     }
-
-    response.writeHead(result.status, Object.fromEntries(result.headers));
-    response.flushHeaders();
-    if (result.body) await pipeline(Readable.fromWeb(result.body), response);
-    else response.end();
   } catch (error) {
     if (response.destroyed || error.code === 'ERR_STREAM_PREMATURE_CLOSE') return;
     console.error('AdaptiveMath request failed:', error.name);

@@ -45,12 +45,14 @@ const MIME_OK = ['image/jpeg', 'image/png', 'image/webp'];
 // Giới hạn tần suất theo tài khoản (tốt nhất có thể: mỗi isolate một bộ đếm).
 const RATE_WINDOW_MS = 5 * 60 * 1000;
 const RATE_MAX = 20;
+const MAX_RATE_ACCOUNTS = 10_000;
 const hits = new Map();
+let nextRateCleanup = 0;
 
-function json(status, obj) {
+function json(status, obj, headers = {}) {
   return new Response(JSON.stringify(obj), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers },
   });
 }
 
@@ -59,6 +61,7 @@ function json(status, obj) {
 // ---------------------------------------------------------------------------
 
 let jwksCache = { keys: null, until: 0 };
+let jwksRefresh;
 
 function b64urlToBytes(s) {
   s = s.replace(/-/g, '+').replace(/_/g, '/');
@@ -71,16 +74,20 @@ function b64urlToBytes(s) {
 
 async function getJwks(fetchImpl) {
   if (jwksCache.keys && Date.now() < jwksCache.until) return jwksCache.keys;
-  const res = await fetchImpl(JWKS_URL);
-  if (!res.ok) throw new Error('jwks ' + res.status);
-  const body = await res.json();
-  const m = /max-age=(\d+)/.exec(res.headers.get('cache-control') || '');
-  jwksCache = { keys: body.keys || [], until: Date.now() + (m ? Number(m[1]) * 1000 : 3600_000) };
-  return jwksCache.keys;
+  jwksRefresh ??= (async () => {
+    const res = await fetchImpl(JWKS_URL, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) throw new Error('jwks ' + res.status);
+    const body = await res.json();
+    const m = /max-age=(\d+)/.exec(res.headers.get('cache-control') || '');
+    jwksCache = { keys: body.keys || [], until: Date.now() + (m ? Number(m[1]) * 1000 : 3600_000) };
+    return jwksCache.keys;
+  })().finally(() => { jwksRefresh = undefined; });
+  return jwksRefresh;
 }
 
 export async function verifyFirebaseToken(token, projectId, fetchImpl = fetch) {
-  const parts = String(token || '').split('.');
+  if (typeof token !== 'string' || token.length > 8192) throw new Error('token-format');
+  const parts = token.split('.');
   if (parts.length !== 3) throw new Error('token-format');
   const dec = new TextDecoder();
   const header = JSON.parse(dec.decode(b64urlToBytes(parts[0])));
@@ -119,18 +126,25 @@ export async function verifyFirebaseToken(token, projectId, fetchImpl = fetch) {
 export function _resetJwksCache() {
   jwksCache = { keys: null, until: 0 };
   hits.clear();
+  nextRateCleanup = 0;
 }
 
-function rateLimited(uid) {
+function tutorRetryAfter(uid) {
   const now = Date.now();
+  if (now >= nextRateCleanup) {
+    for (const [key, list] of hits) {
+      if (now - list.at(-1) >= RATE_WINDOW_MS) hits.delete(key);
+    }
+    nextRateCleanup = now + 60_000;
+  }
+  if (!hits.has(uid) && hits.size >= MAX_RATE_ACCOUNTS) return 60;
   const list = (hits.get(uid) || []).filter((t) => now - t < RATE_WINDOW_MS);
   if (list.length >= RATE_MAX) {
-    hits.set(uid, list);
-    return true;
+    return Math.ceil((RATE_WINDOW_MS - (now - list[0])) / 1000);
   }
   list.push(now);
   hits.set(uid, list);
-  return false;
+  return 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -147,13 +161,13 @@ function bytesToB64(buf) {
 }
 
 /** Ảnh đề/lời giải lấy thẳng từ kho tĩnh của chính site — client chỉ gửi tên file. */
-async function loadRefs(refs, request, env, fetchImpl) {
+async function loadRefs(refs, request, env, fetchImpl, signal) {
   const list = (refs || []).filter((r) => typeof r === 'string' && REF_RE.test(r)).slice(0, MAX_REFS);
   // Tải song song — không chờ từng ảnh một.
   const loaded = await Promise.all(
     list.map(async (ref) => {
       const url = new URL('/data/exercises/img/' + ref, request.url);
-      const res = env.ASSETS ? await env.ASSETS.fetch(url) : await fetchImpl(url);
+      const res = env.ASSETS ? await env.ASSETS.fetch(url) : await fetchImpl(url, { signal });
       return res.ok ? { mime: 'image/webp', data: bytesToB64(await res.arrayBuffer()) } : null;
     }),
   );
@@ -213,6 +227,7 @@ async function callGemini(body, env, fetchImpl, method, signal, preferModel) {
   const tried = [];
   let last = null;
   for (const model of models) {
+    signal?.throwIfAborted();
     let payload = promptLib.adaptBody(body, model, env.TUTOR_THINKING);
     for (let attempt = 0; attempt < 2; attempt++) {
       let res;
@@ -440,7 +455,7 @@ function sseOnce(text, extra) {
 // Handler
 // ---------------------------------------------------------------------------
 
-export async function handleTutor(request, env, fetchImpl = fetch, waitUntil = null) {
+export async function handleTutor(request, env, fetchImpl = fetch, waitUntil = null, readPayload = () => request.json()) {
   if (!env.GEMINI_API_KEY) {
     return json(503, { error: 'Máy chủ chưa cấu hình GEMINI_API_KEY (Vercel → Settings → Environment Variables), cần Redeploy sau khi thêm.' });
   }
@@ -460,7 +475,7 @@ export async function handleTutor(request, env, fetchImpl = fetch, waitUntil = n
         allowedProjects,
         fetchImpl,
       );
-      uid = claims.sub;
+      uid = claims.aud + ':' + claims.sub;
     } catch (e) {
       const code = String(e.message);
       return json(401, {
@@ -472,17 +487,31 @@ export async function handleTutor(request, env, fetchImpl = fetch, waitUntil = n
       });
     }
   }
-  if (rateLimited(uid)) {
-    return json(429, { error: 'Em hỏi nhanh quá — nghỉ vài phút rồi hỏi tiếp nhé.' });
+  if (request.signal.aborted) return json(408, { error: 'Yêu cầu đã bị huỷ.' });
+  const retryAfter = tutorRetryAfter(uid);
+  if (retryAfter) {
+    return json(429, { error: 'Em hỏi nhanh quá — nghỉ vài phút rồi hỏi tiếp nhé.' }, { 'Retry-After': String(retryAfter) });
   }
 
   let req;
   try {
-    req = await request.json();
+    req = await readPayload();
   } catch (e) {
     return json(400, { error: 'Dữ liệu gửi lên không hợp lệ.' });
   }
-  if (req && req.task === 'roadmap') return handleRoadmap(req, env, fetchImpl);
+  // The Node adapter supplies a bounded reader and can return HTTP 413.
+  if (req instanceof Response) return req;
+  if (!req || typeof req !== 'object' || Array.isArray(req)) {
+    return json(400, { error: 'Dữ liệu gửi lên không hợp lệ.' });
+  }
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(100_000)]);
+  if (req.task === 'roadmap') return handleRoadmap(req, env, fetchImpl, signal);
+
+  for (const key of ['messages', 'images', 'imageRefs', 'solutionRefs']) {
+    if (req[key] != null && !Array.isArray(req[key])) {
+      return json(400, { error: 'Dữ liệu gửi lên không hợp lệ.' });
+    }
+  }
 
   const messages = cleanMessages(req.messages);
   if (!messages.length || messages[messages.length - 1].role !== 'user') {
@@ -514,12 +543,12 @@ export async function handleTutor(request, env, fetchImpl = fetch, waitUntil = n
     : null;
   const stream = streamToClient(async () => {
     const [refImages, solImages] = await Promise.all([
-      loadRefs(refs, request, env, fetchImpl),
-      promptLib.MODE_CFG[mode].solImg ? loadRefs(solRefs, request, env, fetchImpl) : Promise.resolve([]),
+      loadRefs(refs, request, env, fetchImpl, signal),
+      promptLib.MODE_CFG[mode].solImg ? loadRefs(solRefs, request, env, fetchImpl, signal) : Promise.resolve([]),
     ]);
     const body = promptLib.buildGeminiBody({ mode, context, messages, refImages, solImages, uploads, knowledge, codeExecution: env.TUTOR_CODE_EXEC !== '0' });
     const strong = (mode === 'solution' || mode === 'check') && env.GEMINI_MODEL_STRONG ? String(env.GEMINI_MODEL_STRONG) : null;
-    return callGemini(body, env, fetchImpl, 'stream', undefined, strong);
+    return callGemini(body, env, fetchImpl, 'stream', signal, strong);
   }, onComplete);
   return new Response(stream, { headers: SSE_HEADERS });
 }
@@ -566,7 +595,7 @@ function cleanSummary(sm) {
  * Edge, nên phản hồi được mở ngay và giữ kết nối bằng dấu cách (JSON.parse bỏ qua
  * khoảng trắng đầu). Lỗi trả về trong cùng thân JSON: { error }.
  */
-export async function handleRoadmap(req, env, fetchImpl = fetch) {
+export async function handleRoadmap(req, env, fetchImpl = fetch, signal) {
   const sm = cleanSummary(req.summary);
   if (!sm.grade || sm.topics.length === 0) {
     return json(400, { error: 'Thiếu dữ liệu hồ sơ năng lực để lập lộ trình.' });
@@ -584,7 +613,7 @@ export async function handleRoadmap(req, env, fetchImpl = fetch) {
       }, 5000);
       let out;
       try {
-        out = await buildRoadmap(body, sm, env, fetchImpl);
+        out = await buildRoadmap(body, sm, env, fetchImpl, signal);
       } catch (e) {
         out = { error: e && e.status !== undefined ? geminiErrorMessage(e) : 'Gia sư AI đang gặp lỗi, em thử lại nhé.' };
       }
@@ -599,8 +628,8 @@ export async function handleRoadmap(req, env, fetchImpl = fetch) {
   });
 }
 
-async function buildRoadmap(body, sm, env, fetchImpl) {
-  const { res, model } = await callGemini(body, env, fetchImpl, 'generate');
+async function buildRoadmap(body, sm, env, fetchImpl, signal) {
+  const { res, model } = await callGemini(body, env, fetchImpl, 'generate', signal);
   let raw = null;
   let usageMeta = null;
   let finish = null;
