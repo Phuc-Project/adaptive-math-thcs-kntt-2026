@@ -37,3 +37,8 @@ jobs:
           code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
             --header 'Content-Type: application/json' --data '{}' "$origin/api/tutor")
           test "$code" = 401
+          node --input-type=module -e '
+            const response = await fetch(process.argv[1], { method: "POST", body: "x".repeat(9 * 1024 * 1024) });
+            if (response.status !== 413) throw new Error(`Expected HTTP 413, got ${response.status}`);
+            await response.json();
+          ' "$origin/api/tutor"

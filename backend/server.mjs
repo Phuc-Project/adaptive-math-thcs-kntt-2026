@@ -27,7 +27,7 @@ async function readBody(request) {
   return Buffer.concat(chunks, size);
 }
 
-const server = createServer(async (request, response) => {
+const server = createServer({ requestTimeout: 60_000 }, async (request, response) => {
   try {
     const path = request.url.split('?', 1)[0];
     if (path === '/health' || path === '/api/health') {
@@ -49,7 +49,8 @@ const server = createServer(async (request, response) => {
     } else {
       const body = Number(request.headers['content-length']) > maxBodyBytes ? null : await readBody(request);
       if (body === null) {
-        return sendJson(response, 413, { error: 'Dữ liệu gửi lên quá lớn.' }, { Connection: 'close' });
+        request.resume();
+        return sendJson(response, 413, { error: 'Dữ liệu gửi lên quá lớn.' });
       }
       // The configured frontend origin supplies exercise images for the tutor.
       // The Host and forwarded headers never select the image origin.
