@@ -1,0 +1,44 @@
+name: AdaptiveMath browser checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: adaptive-math-browser-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    defaults:
+      run:
+        working-directory: tools/kiem-thu
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.18.0'
+      - name: Install browser test dependencies
+        run: |
+          npm install --no-audit --no-fund
+          npx playwright install --with-deps chromium
+      - name: Teacher, student and admin flows
+        run: npm run e2e
+      - name: Onboarding and classroom updates
+        run: npm run luong
+      - name: Study sessions and trial
+        run: |
+          npm run buoi-hoc
+          npm run hoc-thu
+      - name: Exam catalog and teacher assignments
+        run: |
+          npm run kho-de
+          npm run giao-de

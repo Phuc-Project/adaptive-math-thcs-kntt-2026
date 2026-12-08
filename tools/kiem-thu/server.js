@@ -10,7 +10,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 async function start(root, port, gemini) {
   const out = path.join(__dirname, 'bundle-' + port + '.mjs');
   await esbuild.build({ entryPoints: [path.join(__dirname, 'tutor-handler.mjs')], bundle: true, format: 'esm', platform: 'neutral', outfile: out, logLevel: 'silent' });
-  const mod = await import(out + '?t=' + Date.now());
+  const mod = await import(require('url').pathToFileURL(out).href + '?t=' + Date.now());
   const handler = mod.default;
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {

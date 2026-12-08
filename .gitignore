@@ -39,3 +39,10 @@ tools/kiem-thu/node_modules/
 
 # Kết quả chấm Gia sư AI (tools/kiem-thu/eval-tutor.mjs)
 tools/kiem-thu/ket-qua-eval/
+
+# File tạm do kiểm thử tự sinh
+tools/kiem-thu/bundle-*.mjs
+tools/kiem-thu/edge-bundle.mjs
+tools/kiem-thu/fn-bundle.mjs
+tools/kiem-thu/last-result.json
+tools/kiem-thu/package-lock.json

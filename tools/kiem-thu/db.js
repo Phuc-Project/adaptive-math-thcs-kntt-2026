@@ -66,10 +66,10 @@ function createDb(opts) {
 
   function allow(op, path, uid, before, after, filters) {
     const p = path.split('/');
+    if (path === 'users' && op === 'list') return isAdmin(uid);
     if (p[0] === 'users' && p.length === 2) {
       const id = p[1];
       if (op === 'get') return uid === id || isAdmin(uid);
-      if (op === 'list') return isAdmin(uid);
       if (op === 'create') return uid === id && ['student', 'teacher'].includes(after.role) && typeof after.email === 'string';
       if (op === 'update') {
         const oldCode = before.classCode || null;

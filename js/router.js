@@ -128,7 +128,7 @@
     }
 
     if (path === '/teacher') return homeFor();
-    if (path === '/admin' && !AM.auth.isAdmin()) return homeFor();
+    if ((path === '/admin' || path.startsWith('/admin/')) && !AM.auth.isAdmin()) return homeFor();
 
     return routes[path] || notFound;
   }

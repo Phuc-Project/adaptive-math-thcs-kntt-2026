@@ -15,6 +15,7 @@
   R.register('/landing', V.landing);
   R.register('/login', V.login);
   R.register('/admin', V.admin);
+  R.register('/admin/users', V.adminUsers);
   R.register('/teacher', V.teacher);
   R.register('/classroom', V.classroom);
   R.register('/onboarding', V.onboarding);

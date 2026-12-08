@@ -79,8 +79,15 @@ const crashed = async (p) => (await p.isVisible('text=Trang này gặp sự cố
       // chọn lựa chọn đầu tiên chưa chọn trong mỗi nhóm hiển thị, rồi bấm Tiếp
       const g8 = S.locator('.option-grid .option:has-text("Lớp 8")');
       if (await g8.count()) await g8.first().click();
-      else if (!(await S.locator('.option-grid .option.is-selected').count()) && (await S.locator('.option-grid .option').count()))
-        await S.locator('.option-grid .option').first().click();
+      else {
+        // Một bước có thể có nhiều nhóm (vd. thời gian/ngày + số câu/buổi): chọn riêng từng nhóm.
+        const grids = S.locator('.option-grid');
+        for (let gi = 0; gi < (await grids.count()); gi++) {
+          const grid = grids.nth(gi);
+          if (!(await grid.locator('.option.is-selected').count()) && (await grid.locator('.option').count()))
+            await grid.locator('.option').first().click();
+        }
+      }
       const next = S.locator('button:has-text("Tiếp tục"), button:has-text("Bắt đầu kiểm tra")');
       if (!(await next.count())) break;
       await next.last().click().catch(() => {});

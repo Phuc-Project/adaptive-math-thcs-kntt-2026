@@ -100,7 +100,10 @@
     { route: '#/tutor', label: 'Gia sư AI', icon: 'smart_toy', tab: true },
   ];
 
-  const ADMIN_NAV = [{ route: '#/admin', label: 'Quản trị', icon: 'admin_panel_settings', group: 'Quản trị' }];
+  const ADMIN_NAV = [
+    { route: '#/admin', label: 'Tổng quan', icon: 'admin_panel_settings', group: 'Quản trị' },
+    { route: '#/admin/users', label: 'Tài khoản', icon: 'manage_accounts', group: 'Quản trị' },
+  ];
 
   function navItems() {
     if (AM.auth.isTeacher()) return TEACHER_NAV;

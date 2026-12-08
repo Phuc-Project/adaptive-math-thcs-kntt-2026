@@ -233,8 +233,31 @@ async function register(page, role, name, email) {
     await S.waitForTimeout(1200);
     check('HS bị xoá khỏi lớp thì classCode được gỡ', (await S.evaluate(() => AM.auth.classCode())) === null);
 
+    console.log('\n[8] Danh sách tài khoản quản trị');
+    await go(S, '#/admin/users');
+    check('Học sinh không mở được danh sách toàn hệ thống', !(await S.isVisible('h1:has-text("Quản lý học sinh và giáo viên")')));
+    const A = await newPage(browser, db, 'admin', errors);
+    const adminEmail = 'admin-ci@test.vn';
+    await register(A, 'student', 'Quản trị kiểm thử', adminEmail);
+    db.setRole(adminEmail, 'admin');
+    await A.reload();
+    await A.waitForFunction(() => window.AM?.auth?.isAdmin());
+    await go(A, '#/admin/users');
+    const account = A.locator('article').filter({ hasText: /\ban@test\.vn\b/ });
+    await account.waitFor();
+    check('Quản trị viên thấy hồ sơ học sinh và giáo viên', await A.getByText('co.lan@test.vn', { exact: false }).isVisible());
+    await A.getByPlaceholder('Tìm tên, email, trường hoặc tỉnh…').fill('Nguyễn An');
+    check('Tìm kiếm lọc danh sách tài khoản', (await A.locator('#admin-users-list article').count()) === 1);
+    await account.locator('input[name=schoolName]').fill('THCS Kiểm thử');
+    await account.locator('input[name=province]').fill('Cà Mau');
+    const save = account.getByRole('button', { name: 'Lưu trường/tỉnh' });
+    await save.click();
+    await save.waitFor();
+    const origin = db.docs.get('users/' + sUid);
+    check('Quản trị viên lưu được trường và tỉnh/thành', origin.schoolName === 'THCS Kiểm thử' && origin.province === 'Cà Mau');
+
     // ------------------------------------------------------------------ ĐĂNG XUẤT
-    console.log('\n[8] Đăng xuất');
+    console.log('\n[9] Đăng xuất');
     const so = await S.evaluate(async () => {
       try {
         await AM.auth.signOut();
