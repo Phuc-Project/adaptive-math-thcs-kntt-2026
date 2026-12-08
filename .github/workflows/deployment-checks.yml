@@ -1,0 +1,39 @@
+name: AdaptiveMath deployment checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.18.0'
+      - name: Validate deployment and test tutor flows
+        run: |
+          node --check backend/server.mjs
+          node -e "JSON.parse(require('node:fs').readFileSync('vercel.json', 'utf8'))"
+          npm --prefix tools/kiem-thu install --no-audit --no-fund
+          npm --prefix tools/kiem-thu run may-chu
+      - name: Check Render entry point over HTTP
+        env:
+          GEMINI_API_KEY: ci-smoke-test
+          PORT: '18347'
+        run: |
+          node backend/server.mjs &
+          trap 'kill "$!"' EXIT
+          origin=http://127.0.0.1:$PORT
+          curl --fail --silent --show-error --retry 3 --retry-connrefused "$origin/health" \
+            | jq -e '.ok == true and .service == "adaptivemath-api"'
+          code=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --header 'Content-Type: application/json' --data '{}' "$origin/api/tutor")
+          test "$code" = 401

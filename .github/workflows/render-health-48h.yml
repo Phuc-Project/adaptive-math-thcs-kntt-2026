@@ -1,0 +1,46 @@
+name: AdaptiveMath Render health for 48 hours
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/render-health-48h.yml]
+  schedule:
+    - cron: '3,13,23,33,43,53 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 19
+    env:
+      RENDER_HEALTH_URL: https://adaptivemath-api-b7td.onrender.com/health
+      STOP_AT_UTC: '2026-12-10T04:15:00Z'
+    steps:
+      - name: Probe Render every five minutes during this run
+        run: |
+          end=$(date -u -d "$STOP_AT_UTC" +%s)
+          failures=0
+          for attempt in 1 2 3 4; do
+            now=$(date -u +%s)
+            if (( now >= end )); then break; fi
+            if ! curl --fail --silent --show-error --max-time 45 --retry 2 --retry-delay 5 --retry-max-time 60 "$RENDER_HEALTH_URL" \
+              | jq -e '.ok == true and .service == "adaptivemath-api"' >/dev/null; then
+              failures=$((failures + 1))
+              echo "::warning::Render health check failed at $(date -u +%FT%TZ)"
+            else
+              echo "Render API is healthy at $(date -u +%FT%TZ)"
+            fi
+            if (( attempt < 4 && $(date -u +%s) + 300 < end )); then sleep 300; else break; fi
+          done
+          (( failures == 0 ))
+      - name: Disable the workflow after the monitoring window
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if (( $(date -u +%s) >= $(date -u -d "$STOP_AT_UTC" +%s) )); then
+            gh api --method PUT "repos/$GITHUB_REPOSITORY/actions/workflows/render-health-48h.yml/disable"
+          fi

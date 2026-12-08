@@ -3,7 +3,7 @@ import * as esbuild from 'esbuild';
 import { webcrypto } from 'node:crypto';
 const root = process.argv[2] || '/home/claude/app';
 await esbuild.build({ entryPoints: [root + '/functions/api/tutor.js'], bundle: true, format: 'esm', platform: 'neutral', outfile: './fn-bundle.mjs', logLevel: 'silent' });
-await esbuild.build({ entryPoints: [root + '/api/tutor.js'], bundle: true, format: 'esm', platform: 'neutral', outfile: './edge-bundle.mjs', logLevel: 'silent' });
+await esbuild.build({ entryPoints: ['./tutor-handler.mjs'], bundle: true, format: 'esm', platform: 'neutral', outfile: './edge-bundle.mjs', logLevel: 'silent' });
 const fn = await import('./fn-bundle.mjs?' + Date.now());
 const edge = (await import('./edge-bundle.mjs?' + Date.now())).default;
 
@@ -178,9 +178,9 @@ const env0 = { GEMINI_API_KEY: 'k', TUTOR_REQUIRE_AUTH: '0' };
   process.env.GEMINI_API_KEY = 'k';
   globalThis.fetch = async () => new Response('{}', { status: 200 });
   const g = await edge(new Request('http://x/api/tutor'), {});
-  check('Edge: GET → kiểm tra cấu hình (200 JSON)', g.status === 200 && (await g.json()).hasKey === true);
+  check('Adapter: GET → kiểm tra cấu hình (200 JSON)', g.status === 200 && (await g.json()).hasKey === true);
   const p = await edge(new Request('http://x/api/tutor', { method: 'PUT' }), {});
-  check('Edge: PUT → 405', p.status === 405);
+  check('Adapter: PUT → 405', p.status === 405);
 }
 console.log('\nMáy chủ: ' + pass + '/' + (pass + fail) + ' đạt');
 process.exit(fail ? 1 : 0);

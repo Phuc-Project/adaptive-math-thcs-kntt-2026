@@ -1,12 +1,7 @@
-export const config = {
-  runtime: 'edge',
-};
-
-import { handleTutor, handleHealth } from '../functions/api/tutor.js';
+import { handleTutor, handleHealth } from '../../functions/api/tutor.js';
 
 /**
- * Vercel Edge Function: POST /api/tutor (Gia sư AI), GET /api/tutor (kiểm tra cấu hình).
- * Toàn bộ logic nằm ở functions/api/tutor.js — dùng chung với Cloudflare Pages.
+ * Adapter cho các kiểm thử dùng Gemini giả lập.
  */
 export default async function handler(request, context) {
   const env = process.env;

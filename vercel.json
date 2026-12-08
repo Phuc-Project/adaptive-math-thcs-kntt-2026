@@ -1,6 +1,9 @@
 {
   "version": 2,
   "cleanUrls": true,
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "https://adaptivemath-api-b7td.onrender.com/api/:path*" }
+  ],
   "headers": [
     {
       "source": "/(.*)",

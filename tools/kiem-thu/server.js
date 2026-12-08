@@ -1,4 +1,4 @@
-// Máy chủ tĩnh + /api/tutor (bundle thật của api/tutor.js) với Gemini giả lập.
+// Máy chủ tĩnh + /api/tutor với Gemini giả lập.
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -9,7 +9,7 @@ const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
 
 async function start(root, port, gemini) {
   const out = path.join(__dirname, 'bundle-' + port + '.mjs');
-  await esbuild.build({ entryPoints: [path.join(root, 'api/tutor.js')], bundle: true, format: 'esm', platform: 'neutral', outfile: out, logLevel: 'silent' });
+  await esbuild.build({ entryPoints: [path.join(__dirname, 'tutor-handler.mjs')], bundle: true, format: 'esm', platform: 'neutral', outfile: out, logLevel: 'silent' });
   const mod = await import(out + '?t=' + Date.now());
   const handler = mod.default;
   const realFetch = globalThis.fetch;

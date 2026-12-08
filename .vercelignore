@@ -4,6 +4,9 @@
 .vscode
 .idea
 .wrangler
+.env*
+backend/
+functions/
 data/pdf/
 data/*.mojibake-backup
 tools/
